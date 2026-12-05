@@ -131,6 +131,30 @@ wrangler pages deploy . --project-name yaoai --branch main
 
 顺序必须是「`/api/*` 走 Worker，其余走 Pages」。做完访问 `https://ai.example.com`，能看到登录页就成功了。
 
+到这里对话已经可用。想让 Agent 真正能执行命令、操作浏览器，再往下走一步。
+
+### 第 5 步（可选）：准备沙箱
+
+Agent 的所有执行动作都发生在一台 InstaBox 沙箱里。要两台东西：**API Key** 和 **Machine ID**。
+
+```bash
+# 1. 把仓库里的 box/ 目录传到沙箱，然后在沙箱里执行
+bash box/bootstrap.sh
+
+# 2. 回到本地，把凭据写进 Worker
+wrangler secret put INSTABOX_API_KEY       # InstaBox 面板里创建
+```
+
+`INSTABOX_MACHINE_ID` 写进 `wrangler.toml` 的 `[vars]`，值形如 `m_xxxx`（在面板机器列表或沙箱里的 `~/MACHINE.md` 找）。
+
+然后在沙箱里跑一次自检，五项全过就说明执行环境可用：
+
+```bash
+bash box/verify.sh
+```
+
+`bootstrap.sh` 装了什么、`see.py` / `webclick.py` / `browser.sh` 各自负责什么、CDP 起不来怎么查，全在 **[docs/INSTABOX.md](docs/INSTABOX.md)**。
+
 ## 环境变量完全指南
 
 分成五组。**打 ★ 的是不填就跑不起来**，其余按需。
@@ -160,7 +184,7 @@ wrangler pages deploy . --project-name yaoai --branch main
 
 | 变量 | 必填 | 是什么 / 从哪获取 | 示例 |
 | --- | --- | --- | --- |
-| `INSTABOX_API_KEY` | 用 Agent 则★ | InstaBox 的 API Key，登录 [instabox.sh](https://instabox.sh) 面板创建。接口地址固定为 `https://api.instabox.sh/v1` | `ib_...` |
+| `INSTABOX_API_KEY` | 用 Agent 则★ | InstaBox 的 API Key，登录 [instabox.sh](https://instabox.sh) 面板创建。接口地址固定为 `https://api.instabox.sh/v1`。**准备步骤见 [docs/INSTABOX.md](docs/INSTABOX.md)** | `ib_...` |
 | `INSTABOX_MACHINE_ID` | 用 Agent 则★ | 你要操作的那台沙箱机器的 ID，在 InstaBox 面板的机器列表里复制。不填会报「未找到机器」 | `m_xxxx` |
 | `INSTABOX_LEASE_TTL` | | 沙箱租约时长（秒）。留空用默认值，一般不用改 | `1800` |
 | `RESUME_BASE_URL` | 用长任务则★ | Workflow 续跑时回调自己的地址，填你的站点根，**结尾不要带斜杠** | `https://ai.example.com` |
@@ -212,11 +236,17 @@ curl -s -H "x-diag-token: $DIAG_TOKEN" https://ai.example.com/api/diag/prompt
 **Agent 一直提示要绑定 InstaBox**
 没配 `INSTABOX_API_KEY` / `INSTABOX_MACHINE_ID`。这两个配好并重新 `wrangler deploy` 后才会出现沙箱工具。
 
+**Agent 报「未找到机器」**
+`INSTABOX_MACHINE_ID` 没配或配错。注意它是机器 id（`m_...`），不是机器名称。改完重新 `wrangler deploy`。
+
 **Agent 能跑命令但不截图**
 `take_screenshot` 依赖沙箱的桌面环境。机器没装桌面就只能执行命令、读写文件。
 
 **语音点不动 / 没声音**
 TTS 走 Edge 的 WebSocket，某些网络环境会被拦。代码里有 Google 回退；两个都失败就是网络问题，不是配置问题。
+
+**截图是黑的 / `see.py` 说 SEE_FAILED**
+桌面没起，或 Chromium 不是 headed 模式跑在 `DISPLAY=:1` 上。在沙箱里跑 `bash box/verify.sh` 定位，排查步骤见 [docs/INSTABOX.md](docs/INSTABOX.md)。
 
 **刷新后历史消息少了**
 前端先读本地缓存再对齐服务端，正常情况下会补齐。如果 D1 里确实没数据，检查 `[[d1_databases]]` 的 `binding` 必须叫 `DB`。
@@ -236,7 +266,7 @@ Pages 有缓存。给 URL 加 `?cb=123` 验证是不是缓存；确认是新版�
 
 ## 想了解内部实现
 
-部署和配置看完就够了。想改代码、想知道事件协议与缓存策略为什么这么设计，看 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)；逐步部署与排错细节看 [docs/DEPLOY.md](docs/DEPLOY.md)。
+部署和配置看完就够了。想改代码、想知道事件协议与缓存策略为什么这么设计，看 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)；逐步部署与排错细节看 [docs/DEPLOY.md](docs/DEPLOY.md)；沙箱准备与界面工具的原理、排查看 [docs/INSTABOX.md](docs/INSTABOX.md)。
 
 ## License
 
