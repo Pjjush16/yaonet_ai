@@ -1,0 +1,27 @@
+name = "ai"
+main = "index.js"
+compatibility_date = "2026-11-21"
+
+# 部署前把这些改成你自己的值；不要把真实 id 和密钥提交进仓库
+[vars]
+AI_BASE_URL = "https://integrate.api.nvidia.com/v1"
+AI_MODEL = "your-model-id"
+LOGIN_USERNAME = "your-username"
+# Workflow 续跑时回调自己的站点根地址，末尾不要带斜杠
+RESUME_BASE_URL = "https://ai.example.com"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "ai-db"
+database_id = "<your-d1-database-id>"
+
+# Agent 模式的两个 Workflow（durable 等待 / 长任务续跑）
+[[workflows]]
+name = "agent-wait"
+binding = "WAIT_WORKFLOW"
+class_name = "WaitWorkflow"
+
+[[workflows]]
+name = "agent-run"
+binding = "AGENT_WORKFLOW"
+class_name = "AgentWorkflow"

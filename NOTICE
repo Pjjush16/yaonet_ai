@@ -1,0 +1,20 @@
+# NOTICE
+
+本项目以 AGPL-3.0 发布。以下是运行期涉及的外部服务与依赖。
+
+## 运行期依赖（不随仓库分发）
+
+| 服务 | 用途 | 说明 |
+| --- | --- | --- |
+| OpenAI 兼容模型 API | 对话与推理 | 由使用者自行配置 `AI_BASE_URL` / `AI_MODEL` / `AI_API_KEY` |
+| InstaBox | Agent 云端沙箱（shell / 文件 / 桌面） | 第三方商业服务，凭据由使用者提供；不配置时 Agent 退化为纯文本工具 |
+| Firecrawl / AnySearch / Bing | `web_search` 的抓取与检索链路 | 结果版权归各来源站点，请遵守其服务条款 |
+| Cloudflare Workers / Pages / D1 / Workflows | 运行平台 | 遵循 Cloudflare 服务条款 |
+
+## 前端
+
+`web/index.html` 为自研单文件页面，内联 CSS 与 JS，未引入第三方前端框架、字体或图标库。
+
+## 说明
+
+项目不包含任何 GPL / AGPL 传染性第三方源码。若你认为某段实现与本项目外的开源代码高度相似且需要署名，请开 issue 附比对位置，核实后会补上归属或替换实现。

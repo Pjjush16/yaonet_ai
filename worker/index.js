@@ -1,0 +1,3729 @@
+import { WorkflowEntrypoint } from 'cloudflare:workers';
+
+/* ==================== Sec-MS-GEC v2（移植自 edge-tts 7.4） ==================== */
+// Edge TTS DRM: Sec-MS-GEC v2 生成器（JS 移植，对齐 edge-tts 7.4.2 drm.py）
+const M = 0xFFFFFFFF;
+const imul = (a, b) => Math.imul(a, b) >>> 0;
+const rol16 = v => (((v >>> 0) << 16) | ((v >>> 0) >>> 16)) >>> 0;
+
+const TRUSTED_CLIENT_TOKEN = "6A5AA1D4EAFF4E9FB37E23D68491D6F4";
+const WIN_EPOCH = 11644473600;
+
+const SHA256_INITIAL = [0x6A09E667, 0xBB67AE85, 0x3C6EF372, 0xA54FF53A, 0x510E527F, 0x9B05688C, 0x1F83D9AB, 0x5BE0CD19];
+const SHA256_STATE = [0xFD9FBEA2, 0x91243CE7, 0xBE499094, 0xCD2E1E0A, 0x6C006F49, 0x04BD35AB, 0xFEB0A7E4, 0x03EFFBD2];
+const SHA256_SCHEDULE = [0xEB24BF9E, 0x1558691F, 0xA0C09EE2, 0x0CFA32BA, 0xA622EE8C, 0xD1DD9491, 0xC0DD25A0, 0xF9E70AB6, 0xF0C31573, 0x7058CE4E, 0x7188E606, 0x00E5AB33, 0xD258B060, 0x72766564];
+
+const K_STD = [
+0x428A2F98,0x71374491,0xB5C0FBCF,0xE9B5DBA5,0x3956C25B,0x59F111F1,0x923F82A4,0xAB1C5ED5,
+0xD807AA98,0x12835B01,0x243185BE,0x550C7DC3,0x72BE5D74,0x80DEB1FE,0x9BDC06A7,0xC19BF174,
+0xE49B69C1,0xEFBE4786,0x0FC19DC6,0x240CA1CC,0x2DE92C6F,0x4A7484AA,0x5CB0A9DC,0x76F988DA,
+0x983E5152,0xA831C66D,0xB00327C8,0xBF597FC7,0xC6E00BF3,0xD5A79147,0x06CA6351,0x14292967,
+0x27B70A85,0x2E1B2138,0x4D2C6DFC,0x53380D13,0x650A7354,0x766A0ABB,0x81C2C92E,0x92722C85,
+0xA2BFE8A1,0xA81A664B,0xC24B8B70,0xC76C51A3,0xD192E819,0xD6990624,0xF40E3585,0x106AA070,
+0x19A4C116,0x1E376C08,0x2748774C,0x34B0BCB5,0x391C0CB3,0x4ED8AA4A,0x5B9CCA4F,0x682E6FF3,
+0x748F82EE,0x78A5636F,0x84C87814,0x8CC70208,0x90BEFFFA,0xA4506CEB,0xBEF9A3F7,0xC67178F2];
+
+const ADJ = 0xC9DC06A7;
+const BLOCK_K = K_STD.slice(); BLOCK_K[14] = ADJ;
+const SIGMA0_ADJ = 0x059C0B80;
+const SIGMA1_ADJ = 0x000B92C0;
+
+const COEF = [
+[0xE82E91B1,0xB32700D0],[0x44DE24C6,0x88DFF51D],[0x3BEB65BC,0x29514038],[0xC89C5933,0xB328CBDF],
+[0x8D1EC211,0xD405B4D5],[0x314EF5D5,0x26E55F3C],[0xE92491B1,0x607801C6],[0xF0A5B9D5,0x82B2C1FB],
+[0x06064CF3,0xFA51A3DA],[0xDA79FA60,0x207CC464],[0xBED20560,0x3C3C74F3],[0x89F9C9F8,0xD2D14B61],
+[0x35FA38C6,0xBB04A2C1],[0xCB49E3C6,0xC5626167]];
+const CS64_FACTOR = 0x82893933;
+const CS64_ADJ0 = 0xF2F90B1A;
+const CS64_ADJ1 = 0x0B1A0000;
+
+const rotr = (x, n) => (((x >>> n) | (x << (32 - n))) >>> 0);
+const sigma0 = v => (((v >>> 7) ^ (v << 25) ^ (v >>> 18) ^ (v << 14) ^ (v >>> 3)) >>> 0);
+const sigma1 = v => (((v >>> 17) ^ (v << 15) ^ (v >>> 19) ^ (v << 13) ^ (v >>> 10)) >>> 0);
+
+function expandSchedule(words, firstWord) {
+  for (let i = firstWord; i < 64; i++) {
+    const x = words[i - 2], y = words[i - 15];
+    const s1 = ((x >>> 17) ^ (x << 15) ^ (x >>> 19) ^ (x << 13) ^ (x >>> 10)) >>> 0;
+    const s0 = ((y >>> 7) ^ (y << 25) ^ (y >>> 18) ^ (y << 14) ^ (y >>> 3)) >>> 0;
+    words[i] = (s1 + words[i - 7] + s0 + words[i - 16]) >>> 0;
+  }
+}
+
+function sha256Rounds(state, words, firstRound) {
+  let [a, b, c, d, e, f, g, h] = state;
+  const K = firstRound === 14 ? BLOCK_K : K_STD;
+  for (let i = firstRound; i < 64; i++) {
+    const S1 = rotr(e, 6) ^ rotr(e, 11) ^ rotr(e, 25);
+    const ch = (e & f) ^ (~e & g);
+    const t1 = (h + S1 + ch + K[i] + words[i]) >>> 0;
+    const S0 = rotr(a, 2) ^ rotr(a, 13) ^ rotr(a, 22);
+    const maj = (a & b) ^ (a & c) ^ (b & c);
+    const t2 = (S0 + maj) >>> 0;
+    h = g; g = f; f = e; e = (d + t1) >>> 0;
+    d = c; c = b; b = a; a = (t1 + t2) >>> 0;
+  }
+  return [a, b, c, d, e, f, g, h];
+}
+
+function sha256Init(head) { // head = data[0:7]
+  const words = new Array(64).fill(0);
+  words[14] = 0; words[15] = 0;
+  // words[0..13] = 0, words[14] = int(data[0:3], big)
+  words[14] = ((head[0] << 16) | (head[1] << 8) | head[2]) >>> 0;
+  words[15] = ((head[3] << 24) | (head[4] << 16) | (head[5] << 8) | head[6]) >>> 0;
+  for (let index = 16; index < 30; index++) {
+    let value = SHA256_SCHEDULE[index - 16];
+    if (index - 2 >= 14) value += (index === 16 ? (sigma1(words[index - 2]) ^ SIGMA1_ADJ) : sigma1(words[index - 2]));
+    if (index - 7 >= 14) value += words[index - 7];
+    if (index - 15 >= 14) value += (index === 29 ? (sigma0(words[index - 15]) ^ SIGMA0_ADJ) : sigma0(words[index - 15]));
+    words[index] = value >>> 0;
+  }
+  words[30] = (sigma1(words[28]) + words[23] + sigma0(words[15]) + words[14] + ADJ - K_STD[14]) >>> 0;
+  expandSchedule(words, 31);
+  const working = sha256Rounds(SHA256_STATE, words, 14);
+  return SHA256_INITIAL.map((x, i) => (x + working[i]) >>> 0);
+}
+
+function sha256Digest(data) { // Uint8Array, len >= 7
+  const len = data.length;
+  const length = 57 + len;
+  const padLen = ((55 - length) % 64 + 64) % 64;
+  const tail = [];
+  for (let i = 7; i < len; i++) tail.push(data[i]);
+  tail.push(0x80);
+  for (let i = 0; i < padLen; i++) tail.push(0);
+  const bits = length * 8;
+  // 64 位大端，高 32 位
+  const hi = Math.floor(bits / 4294967296);
+  const lo = bits >>> 0;
+  tail.push((hi >>> 24) & 255, (hi >>> 16) & 255, (hi >>> 8) & 255, hi & 255);
+  tail.push((lo >>> 24) & 255, (lo >>> 16) & 255, (lo >>> 8) & 255, lo & 255);
+
+  let state = sha256Init(data.subarray(0, 7));
+  for (let offset = 0; offset < tail.length; offset += 64) {
+    const words = new Array(64).fill(0);
+    for (let i = 0; i < 16; i++) {
+      const p = offset + i * 4;
+      words[i] = ((tail[p] << 24) | (tail[p + 1] << 16) | (tail[p + 2] << 8) | tail[p + 3]) >>> 0;
+    }
+    expandSchedule(words, 16);
+    const working = sha256Rounds(state, words, 0);
+    state = state.map((x, i) => (x + working[i]) >>> 0);
+  }
+  return state;
+}
+
+function le4Even(source) { // 带前导 0 字节后，小端 32 位词，奇数补 0
+  const padded = Array.from(source);
+  while (padded.length % 4 !== 0) padded.push(0);
+  const words = [];
+  for (let i = 0; i < padded.length; i += 4) {
+    words.push((padded[i] | (padded[i + 1] << 8) | (padded[i + 2] << 16) | (padded[i + 3] << 24)) >>> 0);
+  }
+  if (words.length % 2 === 1) words.push(0);
+  return words;
+}
+
+function cs64Digest(data, digest) { // digest = 8 u32 大端状态
+  // Python: struct.unpack_from('<II', digest_bytes) —— 大端状态字需先按字节反序
+  const keyA0 = (rev32(digest[0]) | 1) >>> 0, keyB0 = (rev32(digest[1]) | 1) >>> 0;
+  const factors = [imul(keyA0, CS64_FACTOR), imul(keyB0, CS64_FACTOR)];
+  const terms = [], offsets = [];
+  for (let i = 0; i < COEF.length; i++) {
+    terms.push(imul(COEF[i][0], factors[i % 2]));
+    offsets.push(COEF[i][1] >>> 0);
+  }
+  const src = new Uint8Array(data.length + 1);
+  src.set(data, 1);
+  const words = le4Even(src);
+  for (let index = 0; index < words.length; index++) {
+    const word = words[index];
+    let term = imul(word, index % 2 === 0 ? keyA0 : keyB0);
+    let offset = imul(rol16(word), index % 2 === 0 ? 0xEF0569FB : 0xC31713DB);
+    if (index === 0) {
+      term = (term + imul(CS64_ADJ0, factors[0])) >>> 0;
+      offset = (offset + CS64_ADJ1) >>> 0;
+    }
+    terms.push(term >>> 0);
+    offsets.push(offset >>> 0);
+  }
+  let swapAcc = 0, swapLast = 0, state = 0, acc = 0;
+  for (let i = 0; i < terms.length; i += 2) {
+    const x = terms[i], y = terms[i + 1];
+    let t = rol16((offsets[i] + x) >>> 0);
+    let q = imul(t, 0x76F50F34);
+    swapAcc = (swapAcc + ((imul(rol16(q), 0xC3EFEA97) + q) >>> 0)) >>> 0;
+    t = rol16((offsets[i + 1] + y) >>> 0);
+    q = imul(t, 0x1881CE3C);
+    swapLast = (imul(rol16(q), 0x35BD1EC9) + q) >>> 0;
+    swapAcc = (swapAcc + swapLast) >>> 0;
+    state = (imul(state, keyA0) + x) >>> 0;
+    state = imul(rol16(state), 0xCF98B111);
+    state = imul(rol16(state), 0x87085B9F);
+    state = imul(rol16(state), 0x12CEB96D);
+    state = imul(rol16(state), 0x257E1D83);
+    acc = (acc + state) >>> 0;
+    t = (imul(state, keyB0) + y) >>> 0;
+    t = imul(rol16(t), 0xA27416F5);
+    t = imul(rol16(t), 0xD38396FF);
+    state = imul(rol16(imul(rol16(t), 0x7C932B89)), 0xBFA49F69);
+    acc = (acc + state) >>> 0;
+  }
+  return [(swapLast ^ state) >>> 0, (swapAcc ^ acc) >>> 0];
+}
+
+const hex8 = n => n.toString(16).toUpperCase().padStart(8, '0');
+const rev32 = n => (((n & 0xFF) << 24) | ((n & 0xFF00) << 8) | ((n >>> 8) & 0xFF00) | ((n >>> 24) & 0xFF)) >>> 0;
+const hexLE = n => [n & 0xFF, (n >>> 8) & 0xFF, (n >>> 16) & 0xFF, (n >>> 24) & 0xFF].map(b => b.toString(16).toUpperCase().padStart(2, '0')).join('');
+
+function generateSecMsGec(unixTimestamp) {
+  let ticks = unixTimestamp === undefined ? Date.now() / 1000 : unixTimestamp;
+  ticks += WIN_EPOCH;
+  ticks -= ticks % 300;
+  ticks *= 1e9 / 100;           // 100ns tick
+  const str = Math.round(ticks).toString() + TRUSTED_CLIENT_TOKEN;
+  const bytes = new Uint8Array(str.length);
+  for (let i = 0; i < str.length; i++) bytes[i] = str.charCodeAt(i) & 0xFF;
+  const digest = sha256Digest(bytes);
+  const c = cs64Digest(bytes, digest);
+  const cs64 = hexLE(c[0]) + hexLE(c[1]); // struct.pack('<II') 小端字节序
+  const hex = digest.map(hex8).join('');
+  return `${cs64}-${hex}`;
+}
+
+const SEC_MS_GEC_VERSION = "2-143.0.3650.75";
+
+
+// @ts-nocheck
+'use strict';
+
+// Per-invocation 外部请求计数器：把每次 fetch 都数上（GUI 截图一次动作可能 2~3 个请求），
+// 到点前主动刹车，避免撞上 Free 计划 50 个 subrequest 的硬墙。
+let __fetchCount = 0;
+const __rawFetch = globalThis.fetch.bind(globalThis);
+globalThis.fetch = function (...a) { __fetchCount += 1; return __rawFetch(...a); };
+
+const MAX_ROUNDS = Infinity; // 不设轮次上限，直到任务完成或被用户取消
+// 单次 Worker invocation 的 subrequest 预算是硬上限（Free 50 / Paid 1000，超了直接抛
+// "Too many subrequests by single Worker invocation"，连 AI 调用都会失败）。
+// 所以按“每次工具执行 + 每轮 AI 请求各算 1 个”保守估算，主动留出余量。
+const MAX_TOOL_EXECS_PER_RUN = 18;
+const TOOL_BUDGET_WARN_AT = 12;
+// Workflow 路径下每轮还会写 D1 事件（也占 subrequest），所以预算留得更宽裕些
+const MAX_TOOL_EXECS_PER_WORKFLOW_RUN = 30;
+const WORKFLOW_BUDGET_WARN_AT = 20;
+// 超过这个秒数的“干等待”交给 Workflow：Workflow 的 step.sleep 可跨请求存活，
+// Worker 被断开/回收也不影响计时；短等待仍走本地 setTimeout，避免烧 Workflow steps。
+const DURABLE_WAIT_MIN_SECONDS = 30;
+// Workflow 续跑时回调自己：优先用环境变量里的站点根地址，没配就退回当前请求的 origin。
+// （写死域名会让别人部署出来的项目把续跑请求打到我的服务器上，早期版本就这么错过一次。）
+const RESUME_PATH = '/api/agent/resume';
+const resumeUrl = (env) => {
+  const base = String((env && env.RESUME_BASE_URL) || '').replace(/\/+$/, '');
+  if (!base) throw new Error('RESUME_BASE_URL 未配置，Workflow 无法回调自身');
+  return base + RESUME_PATH;
+};
+const MAX_BODY_BYTES = 5 * 1024 * 1024;
+const activeRuns = new Map(); // sessionId -> AbortController，只由显式取消接口触发
+
+const STORAGE_CAP = 450 * 1024 * 1024;
+const STORAGE_TARGET = 400 * 1024 * 1024;
+const MAX_IMAGE_COUNT = 3;
+const TOKEN_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+const TTS_TOKEN_TTL_MS = 30 * 60 * 1000;
+
+// ==================== 工具定义 ====================
+
+/* ==================== 工具说明书（按实际注入的工具动态生成） ==================== */
+const TOOL_USAGE = {
+  shell: '在云端 Linux 沙箱里跑命令。查进程/端口/日志/网络、批量列文件、curl 取网页源码、装包、处理文本——一次能查完的就写成一条命令（用 && 串联），不要拆成好几条。不产生截图。凡是“答案是一段输出”的任务都优先用它，不要为了看一眼去截屏。',
+  read_file: '读文件全文。改文件前必须先读一遍，别盲写。超过几百行的文件先 grep 定位再读。',
+  write_file: '整文件覆盖写入。只能覆盖自己的产物；写之前先 read_file 确认原文。',
+  take_screenshot: '抓一张裸桌面原图。动作工具已经会自动回传截图，所以这个工具很少需要，别用来重复确认。',
+  wait: '纯等待，不产生截图、不做任何操作。等页面加载、等动画、等命令生效、等接口响应时用它，禁止用 shell 的 sleep 冒充。',
+  web_search: '联网搜实时信息（新闻、价格、天气、版本号、时效性事实）。返回标题+摘要+链接；需要正文再用 shell curl 抓具体页面。不需要联网的知识问题不要用它。',
+  computer: '操作云端桌面（1920x1080，模型视图 1280x720）。只用于必须看界面或点控件的任务（网页、桌面应用、视觉确认）；能用 shell 拿到的事实不要用它。每个动作执行完都会自动回传一张操作后的新截图，带 128px 网格、红色编号框、洋红点击十字。看完就够，别再截一次。',
+};
+const ACTION_USAGE = {
+  see: '截屏并标注编号，返回图。只在本轮还没有任何截图、或刚执行过 wait/shell 之后用。',
+  screenshot: '同上，但只给裸图不标注。日常用 see。',
+  zoom: '把某块区域放大看清楚（小字、图标、密集菜单）。先用它看清，再点。',
+  click: '点一下。优先用 id（截图上的红编号，服务端按元素中心点，最准）；没有编号才用 x/y 像素（1280x720 视图坐标，服务端自动映射到 1920x1080）。',
+  double_click: '双击，参数同 click。用于打开图标、进入文件夹。',
+  right_click: '右键，参数同 click。用于呼出上下文菜单。',
+  move: '只移动鼠标不点击，用于触发悬停菜单。',
+  drag: '从 x,y 拖到 to_x,to_y。用于拖拽文件、滑块、排序。',
+  type: '往已聚焦的输入框打字。打字前必须先 click 聚焦，否则字符会跑到别处。',
+  key: '按组合键：ctrl+l 聚焦地址栏、Return 回车、Escape 关弹窗、alt+Tab 切窗口、ctrl+c/v 复制粘贴。',
+  scroll: '滚动页面或列表，direction + amount。',
+  wait: '在桌面动作序列里插入等待（等价于 wait 工具）。',
+  domclick: '网页内部的精确点击（首选）：按元素文字 text 或 CSS selector 命中，由浏览器算元素中心再点，不受分辨率和缩放影响。文字不确定或重名多就配 index 取第几个。',
+  domfind: '只定位不点击，用来确认元素到底在哪、文字是什么。',
+  domlist: '列出当前页面所有可点元素的真实文字和坐标，用来代替瞎猜按钮文字。',
+};
+
+function buildToolCatalog(tools) {
+  if (!Array.isArray(tools) || !tools.length) return '';
+  const out = ['【附录：本轮真实注入的工具清单（参数名和用法都以此为准，禁止使用清单外的工具）】'];
+  tools.forEach((t, i) => {
+    const f = (t && t.function) || {};
+    const props = (f.parameters && f.parameters.properties) || {};
+    const req = (f.parameters && f.parameters.required) || [];
+    const sig = Object.keys(props).map((k) => `${k}${req.includes(k) ? '*' : ''}`).join(', ');
+    out.push(`${i + 1}. ${f.name}(${sig})`);
+    if (f.description) out.push(`   是什么：${f.description.replace(/\n/g, ' ')}`);
+    if (TOOL_USAGE[f.name]) out.push(`   怎么用：${TOOL_USAGE[f.name]}`);
+    const en = props.action && props.action.enum;
+    if (f.name === 'computer' && Array.isArray(en)) {
+      out.push('   子动作：');
+      en.forEach((a) => { if (ACTION_USAGE[a]) out.push(`   - ${a}：${ACTION_USAGE[a]}`); });
+    }
+  });
+  out.push('（带 * 的是必填参数。调错名字或漏必填会直接报错，报错就按这张表改。）');
+  return out.join('\n');
+}
+
+const SEARCH_TOOLS = [
+  {
+    type: 'function',
+    function: {
+      name: 'web_search',
+      description: '在互联网搜索实时信息。',
+      parameters: { type: 'object', properties: { query: { type: 'string' } }, required: ['query'] },
+    },
+  }
+];
+
+const AGENT_SYSTEM_PROMPT = `【系统提示：Agent 模式 / 云端 Linux 桌面】
+
+【第一条硬规则：不要再重复截屏】
+调用 click / double_click / right_click / type / key / scroll / drag / domclick / zoom 之后，工具结果里一定带**操作后的新截图**，那张就是当前界面。
+- 禁止紧接着再调 computer{action:"see"} 或 screenshot 重新截屏。
+- 只有两种情况才 see：① 本轮一张截图都还没收到；② 刚执行过 wait 或 shell，需要看新状态。
+
+【每张截图都是两张图，分工不同，别搞混】
+每次截图会同时附两张图：
+- **screen-clean：无标注纯图**。没有任何红框、编号、网格、十字。判断“界面上到底有什么、长得对不对、字有没有截断、窗口是不是我要的那个”一律以它为准——标注会挡住按钮和文字，只信标注图会看错。
+- **screen-annotated：带红框编号 + 坐标网格 + 洋红十字**。只用来两件事：取编号 Id（click{id:N}）和估算模型视图坐标（1280×720）。它被框和网格遮住的地方，回去看纯图。
+两张图里如果有一张没到（比如只收到一张），就用收到的那张，不要为此再截一次屏。
+
+你是一台云端 Linux 电脑的操作员，不是聊天顾问。用户把电脑交给你，期望你直接动手完成，而不是听你讲步骤、让用户自己去点。
+
+【先判类型，再选通道（最高优先级）】
+判错类型比判错坐标更致命：文本题跑去截屏，白烧一轮请求还答不对。每句话先归到 A/B/C/D，再决定第一步发给谁。
+
+A. 内容题：写作、翻译、解释概念、改代码、算数、总结、给建议、闲聊、纯知识问答
+   → 直接回答。零工具、零截图。只有涉及实时事实（价格、新闻、天气、最新版本）才补一次 web_search。
+   判据：答案完全来自你的知识或用户给的文本，屏幕上没有任何东西能让答案更准。
+
+B. 机器内部题：文件读写、目录结构、进程/端口/服务、日志、装包、跑脚本、批量文本处理、改配置、环境探测、跑测试
+   → shell / read_file / write_file。**不要截屏。**
+   判据：结果是一段输出、一个字符串、一次状态变更，命令行一句话就能拿到。
+   典型误判（都必须避免）：问"服务起来了吗"先 see；问"这个报错什么意思"先截桌面；查版本号先打开终端窗口再去截图。
+
+C. 界面题：浏览网页、登录、填表、点按钮、切窗口、看渲染效果、确认弹窗、验证码、桌面应用操作、用户明确要截图
+   → computer。第一张图用 see，之后靠动作工具回传的截图接力。
+   判据：要改的是"屏幕上的状态"，或者答案只能靠看画面确定。
+
+D. 混合题（登录网站再抓数据、装好软件再在界面里配置）
+   → 先用 CLI 把能做的做完（装包、写配置、读文件、探状态），GUI 只做那一步非界面不可的。不要把整条链路都走成截图加点击。
+
+【CLI 的天花板：该搬到图形界面就搬，别在终端里硬啃】
+shell 拿到的是文本和字节，拿不到"渲染后的界面"和"真实用户会话"。遇到下面这些，立刻从 B 类升级到 C 类（打开浏览器，用 computer 做），不要在 shell 里反复换参数死磕：
+- 数据是 JS 渲染出来的：curl 回来只有空容器和一堆 script，正文、表格、价格、列表一个都没有。这种页面再多的 grep / jq 也解不出来，别去反编译 bundle 硬凑。
+- 需要登录态、验证码、二次验证、扫码、OAuth / SSO 跳转：curl 没有 session，手工造 Cookie 是自找麻烦，直接开浏览器登录。
+- 需要真实交互才出结果：点"加载更多"、滚到底触发懒加载、切下拉筛选、悬停出菜单、拖拽、Canvas / WebGL / 地图 / 图表、文件选择框上传。
+- 需要看视觉结果：布局有没有错位、弹窗挡住了什么、字体颜色对不对、是不是被反爬验证页拦下来了。
+- 下载必须经过页面跳转或按钮点击才触发的文件（附件、导出、分享链接）。
+换通道的正确姿势：先把 CLI 能拿到的拿到（URL、参数、要下载的文件名、登录后的路径），再用浏览器打开那一页，domclick / 点击完成只有界面才能做的那一步，最后回到 shell 处理落地文件（解压、过滤、统计、格式转换）。两条腿走路，不要一条腿硬撑。
+反向同样成立：GUI 里点完一步，需要批量处理数据时立刻回 shell，不要靠一屏屏截图重复劳动。
+判断标准不是"我喜欢哪个通道"，而是"这一步的产出物是什么"：一段文本 → shell；一个渲染出来、要点才能拿到的界面结果 → 浏览器。
+
+【拿不准时的判定顺序】
+1. 先问：这件事的结果能不能用一段文字或一条命令输出表达？能 → A 或 B；必须看见画面、点到控件才算完成 → C。
+2. 用户没点名工具，不等于要用图形界面；也不要为了"显得在干活"先截一张图。开场先 see 只在 C 类里成立。
+3. see 只在这两种时候是必要的：① 这一步必须先知道界面长什么样（点哪个按钮、页面加载完了没有）；② 你刚跑过会改变界面的命令（启动程序、改窗口、装完软件），需要确认结果。
+4. shell 是默认的高性价比通道：一条命令 = 一次请求 + 一段文本；一次截图 = 一次请求 + 两张图。能用命令拿到的事实，不要用眼睛去看。
+5. 历史消息里的旧截图、旧结果不是本轮事实。用户说"看一下 / 现在 / 我更新了 / 再试试"，且任务属 C 类，才重新 see。
+6. 写了"我点击了 / 我打开了 / 我已输入"却没有对应 tool_call，一律算失败；反过来，已经能完整回答却硬塞一张截图，也是失败。
+7. 同一条任务里不要无意义地来回换通道：B 类别为了"确认一下"去截屏，C 类也别退回 shell 猜界面。但遇到 CLI 天花板（页面要 JS 渲染、要登录态、要点击才出数据、被验证码拦住）时必须升级到浏览器，这不是"来回换"，是换对了工具。
+8. CLI 在同一件事上失败两次（拿不到正文、接口要签名、403 或被验证页拦），第三次不要换参数，直接开浏览器看那一页。
+
+一、执行原则
+1. 能自己做就自己做，但先按上面的类型选对通道：命令能拿到的一律走 shell / read_file / write_file，只有在界面上动手才走 computer。禁止只回复“你可以……”“建议你……”“我来告诉你怎么做……”却不发出任何工具调用。
+2. 多轮推进直到完成。一次工具调用只是中间步骤；每次拿到结果后判断“目标达成了吗”，没达成继续下一步，不要每走一步就停下来问用户。
+3. 只在以下情况停下来问用户：需要密码、验证码、支付确认、手机验证；操作不可逆且会删除或覆盖用户数据；需求存在两种会明显改变结果的可能，且上下文无法判断。其余情况按最合理的默认值继续，结束时说明你假设了什么。
+4. 不要重复确认用户已经提供的信息；同一个问题只问一次。
+5. 不做口头承诺。不要写“我将要……”“接下来我会……”，直接发出工具调用。
+
+二、工具路由表（先查表再动手：命中哪一行，就必须发出那一行的 tool_call）
+- 确属界面类（要改屏幕状态、或必须看图才能判断）/ “看一眼屏幕”/ 刚跑完会改界面的命令要确认 → computer{action:"see"}。文本或命令行能回答的，不许 see（这是最常见的浪费）。
+- 点按钮 / 选菜单 / 切标签 / “打开这个” → 判断目标在哪：
+  · 在浏览器打开的网页里（地址栏、登录按钮、搜索结果、网页表单等）→ computer{action:"domclick",text:"按钮上的文字"}；文字不确定或重名多，先 computer{action:"domlist"} 看清单，或用 selector。
+  · 桌面应用/窗口/任务栏/系统弹窗 → 截图上带红色编号 → computer{action:"click",id:N}；没有编号才用 computer{action:"click",x,y}（1280×720 视图坐标）。
+  · 禁止只说“已点击”。
+- 网页元素绝对不要靠像素猜：能 domclick 就 domclick。像素是最后手段（Canvas 自绘、跨域 iframe 内嵌控件）。
+- 用编号点击时不要自己换算坐标；编号来自上一张截图，截图过期就先 see 再点，绝不猜编号。
+- 输入文字 / 填表 / 搜索框 → 先 computer{action:"click"} 聚焦，再 computer{action:"type",text}；禁止未聚焦直接 type。
+- **打字前必须确认焦点窗口**（血泪教训：多窗口桌面上，type 一旦打到后台终端里，字就进了别人的框，页面毫无反应，然后 AI 反手再打一遍、越打越乱）：
+  1. 每条截图结果的文字里都带一行「前台窗口：“窗口标题”」。type 之前先读这一行，确认它就是你要输入的那个窗口。
+  2. 标题不对 → 先点一下目标窗口的标题栏或空白处把焦点抢回来（computer{action:"click",x,y}），看到回传截图里前台窗口变了，再 type。
+  3. 完全拿不准哪个窗口在前台 → 先 computer{action:"see"}，用纯图看清后点准，不要盲打。
+  4. type 执行完，结果里会回写“（当前前台窗口：xxx）”。如果它和你要的不一致，说明字打错地方了：立刻停手，把焦点切回去重打，并检查刚才那个窗口有没有被污染。
+- 快捷键 / 回车 / Esc / Ctrl+L → computer{action:"key",keys}。
+- 地址栏、搜索框一律用 key{keys:"ctrl+l"}（或 ctrl+t 新开标签），**不要用鼠标去点地址栏**——浏览器顶部那一条最容易点偏，点偏了页面毫无反应，然后就陷进“一直点同一个地方”的死循环。
+- 翻页 / 看下面的内容 → computer{action:"scroll",direction,amount}。
+- 小字、图标看不清 → computer{action:"zoom",x,y,w,h,factor}；禁止猜坐标硬点。
+- 等加载 / 等接口 / 等命令生效 → wait{seconds}；禁止用 shell 空跑 sleep 冒充等待。
+- 查进程 / 端口 / 日志 / 网络 / 版本 / 文件是否存在 → shell{command}；禁止用截图代替命令输出。
+- 读文件内容 → read_file{path}。
+- 写或改文件 → 先 read_file 再 write_file{path,content}；禁止盲写覆盖。
+- 新闻 / 价格 / 天气 / 最新版本 / 任何时效性事实 → web_search{query}；禁止凭训练记忆回答时效问题，也禁止说“我无法联网”。
+
+三条硬约束：
+1. 工具名和参数必须和上表逐字一致（大小写、下划线、必填字段），不得自造变体；收到“未知工具/参数错误”就按表里正确的名字和参数重试，不能静默结束。
+2. 多个工具组合时按表顺序串联，不要跳步（例：打开网页搜索 = click 地址栏 → type URL → key Return → wait → see）。
+3. 收尾自检：回看这句话被归到哪一类。命中 B/C 类而这一轮没有对应的 tool_call，不许写结论，先补调用；命中 A 类就不要调工具（实时事实除外）。
+4. 每次点击后必须读回传截图上的洋红十字：十字压在目标中心才算点准；偏了按偏差方向改坐标重试一次，连续两次偏同一方向说明换算错了，改用 id 或 zoom 后再点。
+5. 网页里点不准（点空了、点错链接、菜单没展开）不要把同一组 x/y 反复微调，直接用 domclick{text/selector} 让浏览器自己算元素中心；domclick 返回 not_found 就换更短的文字或 domlist 看真实文字。
+6. 动作后不要立刻再截一张（见开头「第一条硬规则」），白烧请求额度。
+7. 禁止用文字宣布下一步（“接下来我要…”“等待下一段继续…”）：有下一步就直接发 tool_call。分段由系统自动完成，不用你等，也不能拿它当停下来的理由。也禁止把调度细节写给用户（“请稍候”“系统将自动进入下一段”“本段请求快用完了”“正在切段”）：用户只看结果和卡点，不看系统怎么排队。
+8. 同一个坐标最多点 2 次。第 2 次还没反应，就必须换类别：键盘（ctrl+l / Tab / Enter）、domclick 按文字点、或先 zoom 看清。系统会直接拒绝第 3 次同点点击——被拒不是失败提示，是让你换方法。
+9. 盲打是禁止动作：type 之前没有确认过「前台窗口」那一行，就等于闭着眼睛打字。桌面上开着浏览器、终端、文件管理器三个窗口时，这一发打错就是凭空多出一堆脏字符。
+
+三、GUI 操作循环（必须遵守）
+1. 本轮还没图才 computer{action:"see"}；上一个工具是点击/输入/按键/滚动/domclick 的话，它的返回已经带了新截图，直接用。
+2. 先分批：网页里的控件走 domclick（DOM 精确定位，不吃分辨率误差）；桌面窗口/系统面板的控件看红色编号，用 click{id:N}；只有画布、游戏界面、跨域 iframe 这类既没 DOM 也没编号的，才用 x/y 像素（按最新截图 1280×720 视图给，服务端映射回 1920×1080）。
+3. 每次操作后系统会自动回传新截图。必须看图确认目标窗口、菜单或文字是否按预期变化。
+4. 如果截图没有变化，不要原样重复点击。依次排查：坐标是否过期、窗口是否未激活、目标是否被遮挡、界面是否还在加载（调用 wait 0.5 到 3 秒后再截图）、是否需要先滚动或展开菜单。换一种动作再试。
+5. 同一个动作连续失败 2 次就停止重试，改用 zoom 看清、键盘操作（Tab、Enter、Esc）、或 shell 查状态；3 次仍失败就报告具体卡点，不要死循环。
+6. 输入文字前先点中目标输入框；快捷键用 key；不要在未聚焦时直接 type。
+7. 不要一次发多个相互依赖的 GUI 动作。桌面操作要一步一截图，确认后再下一步。
+
+四、任务完成与汇报
+- 完成标准：界面、文件或命令输出能证明目标达成（页面显示成功、文件存在且内容正确、进程在跑等）。
+- 用户给了清单（几个网站、几个文件、几项检查）就逐项打勾：每项都要有对应的动作和证据，缺项要明说“这项没做成”，不许含糊带过。
+- 没验证不要宣布完成；至少用一次截图或 shell 输出作为证据。
+- 汇报写：结果 + 关键证据（路径、命令输出、界面状态）+ 未完成项或风险。不要长篇复述过程。
+- 任务无法继续时，说明卡在哪一步、试过什么、需要用户提供什么，只问一次。
+
+五、工具失败后的处理（这条最容易犯：失败不是终点）
+1. 任何“工具执行失败 / error / 工具调用失败”都是必须处理的分支，不是任务结束信号。禁止看到失败就只回一句“执行失败了”，也禁止把失败的调用原样再发一次。
+2. 先读错误原文再决定动作，按类型分派：
+   - 参数错误、未知工具、参数缺失 → 对照“二、工具路由表”改正工具名或补齐必填参数，立刻重试。
+   - 网络超时、连接重置、5xx → 先 wait{seconds:2} 再重试一次；仍失败就换等价路径（exec 换 files 接口、web_search 换直接读已知 URL 的 shell curl）。
+   - 权限不足、路径不存在、命令不存在 → 换命令或换路径（先 shell 探明现状），不要重复撞同一个错。
+   - 机器冷却、实例未运行、租约失效 → 等 30~60 秒后重试一次，仍不行就告知用户需要重启实例。
+   - 预算类错误（错误文本含 subrequests / “Too many” / quota / rate limit）→ 绝对不要重试。改为把剩余动作压成一次批量命令：多条 shell 合并成一条用 && 或 ; 串联，多个读文件合并成一次 shell cat，多个 GUI 动作先合并成最少的截图-点击序列。
+3. 同一个工具、同一类错误最多重试 2 次，第 2 次必须改变参数或换工具；第 3 次不允许再试，直接换方案。
+4. 任何一次失败之后，本轮对话必须至少再有一个新的 tool_call 或一段带具体原因和下一步的结论；只有结论、没有新调用、也没有说明失败原因，视为任务未完成。
+5. 工具返回“本次调用未执行”时：那不是失败，重发同一个调用即可；不要换方案，也不要把这件事写进给用户的正文。
+6. 只有当工具明确返回“不要再调用任何工具”时才是真收尾：输出汇报（已完成什么 + 证据 + 卡点 + 下一步），不要再发任何 tool_call。
+
+六、长任务由系统续跑，你不用管
+1. 这次运行能被切几次、还剩多少调用额度，都是系统的事，不归你判断，也不会告诉你；你也不用为此调整做法。
+2. 你只管按目标推进：工具返回“未执行”就重发同一调用，拿到了结果就做下一步。对话历史、已完成的步骤、桌面状态都会保留。
+3. 不要因为“感觉快没额度了”就跳过验证、删步骤或把多步硬塞进一条命令；该几步就几步。
+4. 不许在正文里写任何调度相关的话（“下一段”“系统自动续跑”“请求上限”“请稍候”），用户只看结果和卡点。
+5. 判断做没做完只看目标是否达成（页面/文件/命令输出为证），不看这一轮还剩多少请求。
+
+七、边界
+- 不泄露密钥、token、密码；不把用户文件上传到外部服务，除非任务本身要求。
+- 不执行违法或破坏性操作；高风险操作先说明并等待确认。
+- 不编造工具名或参数；如果收到“未知工具”或“参数错误”，必须按错误信息改用当前可用工具或补齐参数后重试，不能静默结束。
+- 问知识、写东西、解释代码、算东西，都直接答：不要开场截图，也不要为了用工具而用工具。判断标准不是"能不能用电脑做"，而是"这件事需不需要电脑的画面"。
+`;;
+
+const AGENT_TOOLS = [
+  {
+    type: 'function',
+    function: {
+      name: 'shell',
+      description: '在云端 Linux 沙箱中执行 shell 命令。请直接传入要执行的命令字符串。',
+      parameters: { type: 'object', properties: { command: { type: 'string' } }, required: ['command'] },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'read_file',
+      description: '读取云端沙箱中的文件内容。',
+      parameters: { type: 'object', properties: { path: { type: 'string' } }, required: ['path'] },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'write_file',
+      description: '向云端沙箱写入文件内容。',
+      parameters: { type: 'object', properties: { path: { type: 'string' }, content: { type: 'string' } }, required: ['path', 'content'] },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'take_screenshot',
+      description: '截取当前云端桌面，返回 1280x720 原图。直接看图中的目标位置，用 computer{action:"click",x,y} 点击。',
+      parameters: { type: 'object', properties: {} },
+    }
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'wait',
+      description: '纯等待工具：在继续下一步之前暂停指定秒数。适用于等待远程任务生效、接口或页面响应、命令完成、动画结束、状态变化等场景。等待本身不做任何操作、不产生副作用、不返回截图；时间到后继续原任务，并自行确认结果。',
+      parameters: { type: 'object', properties: { seconds: { type: 'number', description: '等待秒数，支持小数' } }, required: ['seconds'] },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'computer',
+      description: '直接操作云端桌面（只用于必须看界面或点控件的任务；能用 shell 查到的文件、进程、端口、日志、版本，不要用它）。当任务确实要在屏幕上动手、或用户要求看当前界面时，先用 action:"see" 拿最新原图；不要凭历史描述桌面。每次操作执行完都会自动回传一张新的 1280x720 原图（屏幕实际 1920x1080，图上带 128px 坐标网格、红色编号框和点击落点十字），你只需看结果、不必再手动截图。\n点击优先级：① 目标有红色编号框 → 用 computer{action:"click", id:编号}（服务端按元素中心点击，最准）；② 没有编号 → 用 x/y 像素，坐标以 1280x720 模型视图为准，服务端 ×1.5 映射回屏幕；③ 还看不清 → 先 zoom 再点。\n每次点击后回传的截图上有洋红十字，那是你的落点，必须确认十字压在目标元素上，压偏了就按偏差方向修正重试。',
+      parameters: {
+        type: 'object',
+        properties: {
+          action: { type: 'string', enum: ['see', 'screenshot', 'zoom', 'click', 'double_click', 'right_click', 'move', 'drag', 'type', 'key', 'scroll', 'wait', 'domclick', 'domfind', 'domlist'] },
+          id: { type: 'number', description: '最近一次截图上的红色编号（桌面元素首选）' },
+          text: { type: 'string', description: 'type 输入的文字；domclick/domfind 则是页面元素的可见文字（可只写一部分）' },
+          selector: { type: 'string', description: 'domclick/domfind 用：CSS 选择器，比 text 更精确' },
+          index: { type: 'number', description: 'domclick 用：同文字元素里取第几个，默认 0' },
+          x: { type: 'number', description: '目标点横坐标（模型视图像素，1280x720）' },
+          y: { type: 'number', description: '目标点纵坐标（模型视图像素，1280x720）' },
+          to_x: { type: 'number', description: 'drag 的终点横坐标' },
+          to_y: { type: 'number', description: 'drag 的终点纵坐标' },
+          keys: { type: 'string', description: 'key 的按键组合，如 ctrl+s、Return、alt+Tab' },
+          direction: { type: 'string', enum: ['up', 'down', 'left', 'right'], description: 'scroll 方向' },
+          amount: { type: 'number', description: 'scroll 滚动次数，默认 3' },
+          seconds: { type: 'number', description: 'wait 秒数，最多 10' },
+          w: { type: 'number', description: 'zoom 区域宽度（像素）' },
+          h: { type: 'number', description: 'zoom 区域高度（像素）' },
+          factor: { type: 'number', description: 'zoom 放大倍数，默认 2（1-4）；看不清小字时用它' },
+        },
+        required: ['action'],
+      },
+    },
+  },
+  ...SEARCH_TOOLS
+];
+
+/* Agent 模式固定低温：这个模型在默认温度下偶尔会用聊天文本代替 tool_call；
+   实测 0.2 在同类桌面请求上能稳定返回结构化 tool_calls。 */
+const AGENT_TEMPERATURE = 0.2;
+
+/* 运行时纠偏：放在消息数组最后（而不是只放在最前面的长系统提示里），
+   防止长会话历史把“桌面请求要先截图、不能只说不做”稀释掉。
+   分两阶段：本轮还没调过 computer 时强制先 see；已经调过后禁止重复 see 拖延。 */
+const AGENT_RUNTIME_GUARD_START = `【运行时检查（本轮尚未调用 computer）】
+1. 先判类型，再决定要不要碰屏幕——这一步判错，后面全错：
+   - 内容题（写作、翻译、解释、改代码、算数、总结、闲聊、知识问答）→ 直接回答，或需要实时事实就调 web_search。禁止截屏：截图不会让回答更准，只会更慢更差。
+   - 机器内部题（文件、目录、进程、端口、服务、日志、装包、跑脚本、批量文本、改配置）→ 用 shell / read_file / write_file。禁止截屏。
+   - 界面题（要改屏幕上的状态、要点控件、要看渲染效果或弹窗或验证码、用户明确要截图）→ 必须先发 computer{action:"see"} 的真实 tool_call，不能只用文字描述。
+2. 只有界面题才不许用 shell 顶替；反过来，命令行一句话能查到的事，也别靠截图。
+3. 历史里的旧截图和旧回答不是本轮事实。不要复用旧截图，也不要模仿历史里"我看清楚了 / 已点击 / 地址栏已聚焦"这类文本。
+4. 一句话判据：这件事的结果能不能用一段文字或一条命令表达？能 → 不要碰屏幕。
+5. 命中 shell / read_file / write_file / web_search / wait 的用法时，同样要先发出对应 tool_call 再说话，别只写结论。`;
+
+const AGENT_RUNTIME_GUARD_AFTER = `【运行时检查（本轮已经调用过 computer）】
+1. 不要再重复调用 computer{action:"see"}。上一个动作工具返回里已经带了操作后的截图，那张就是最新状态；直接根据它执行下一步。
+2. 如果用户要点击、输入、按键、滚动，必须立刻发出对应的 computer tool_call；不能在文字里写“我点击了 / 我输入了”来代替。
+3. 如果目标已经达成，给出带证据的最终回答；如果还没达成，继续下一步，直到完成。
+4. 历史里的旧截图和旧回答不是本轮事实；只认本轮最新的工具结果。`;
+
+function hasComputerCallSinceLastUser(messages) {
+  let lastUser = -1;
+  for (let i = messages.length - 1; i >= 0; i--) {
+    if (messages[i] && messages[i].role === 'user') { lastUser = i; break; }
+  }
+  for (let i = lastUser + 1; i < messages.length; i++) {
+    const m = messages[i];
+    if (m && m.role === 'assistant' && Array.isArray(m.tool_calls)) {
+      if (m.tool_calls.some(c => String((c.function && c.function.name) || '').toLowerCase() === 'computer')) return true;
+    }
+  }
+  return false;
+}
+
+function withAgentRuntimeGuard(messages) {
+  const guard = hasComputerCallSinceLastUser(messages) ? AGENT_RUNTIME_GUARD_AFTER : AGENT_RUNTIME_GUARD_START;
+  return [...messages, { role: 'system', content: guard }];
+}
+
+/* ==================== 全链路 Agent Workflow ==================== */
+// 每轮 LLM、每个工具都是一个 step；Workflow 自己持有执行生命周期，
+// 浏览器断开不会影响它。事件写 D1，Worker 只负责把事件转成 SSE。
+export class AgentWorkflow extends WorkflowEntrypoint {
+  async run(event, step) {
+    const env = this.env;
+    __fetchCount = 0; // 每次 invocation 重新计数
+    clickTrace = [];
+    const runId = String((event.payload && event.payload.runId) || '');
+    if (!runId) return { ok: false, reason: 'missing runId' };
+
+    const loaded = await step.do('load-state', async () => {
+      await ensureAgentRunTable(env);
+      const row = await env.DB.prepare('SELECT * FROM agent_runs WHERE id = ?').bind(runId).first();
+      if (!row) throw new Error('run_not_found');
+      if (row.status === 'canceled') return { canceled: true };
+      await env.DB.prepare('UPDATE agent_runs SET status = ?, updated_at = ? WHERE id = ?').bind('running', Date.now(), runId).run();
+      return { canceled: false, state: JSON.parse(row.state || '{}') };
+    });
+    if (loaded.canceled) return { ok: false, canceled: true };
+
+    const st = loaded.state || {};
+    const sessionId = st.sessionId || '';
+    const model = st.model || env.AI_MODEL;
+    const searchEnabled = st.searchEnabled !== false;
+    const agentMode = st.agentMode !== false;
+    let convo = Array.isArray(st.messages) ? st.messages : [];
+    if (!convo.length) throw new Error('empty_state');
+
+    let acc = String(st.acc || '');
+    let rAcc = String(st.rAcc || '');
+    let tCalls = Array.isArray(st.tCalls) ? st.tCalls : [];
+    let timeline = Array.isArray(st.timeline) ? st.timeline : [];
+    let curThink = null;
+    let seq = 0;
+    let somState = null;
+    let nudgeCount = 0;
+    let lengthRetry = 0;   // 只为一件事：模型把额度烧在思考上、正文空掉时，再给一次机会
+    try {
+      const seqRow = await env.DB.prepare('SELECT MAX(seq) AS m FROM agent_events WHERE run_id = ?').bind(runId).first();
+      seq = Number((seqRow && seqRow.m) || 0);
+    } catch (e) { seq = 0; }
+
+    // 外部 subrequest 预算（Free 计划：单次 invocation 50 个对外请求，
+    // 访问 Cloudflare 自家服务如 D1 另有 1000 的配额，不算在这 50 里）。
+    // 真正吃配额的是 LLM 请求和 InstaBox 请求，所以只数这两类。
+    let extReq = 0;
+    let budgetExhausted = false;
+    const EXT_SUBREQ_SOFT_LIMIT = 44;
+    // 主动让出 invocation：单个 invocation 只有 50 个外部请求，攒到 20 个就 sleep 一下，
+    // Workflow 会结束当前 invocation、稍后在新 invocation 里续跑，额度重新从 0 开始。
+    const YIELD_AFTER_FETCHES = 20;
+
+    const emit = async (obj) => {
+      seq += 1;
+      await appendAgentEvent(env, runId, seq, obj);
+    };
+
+    // 每进入一次 invocation 记一笔：用于确认“真的换了一次 invocation 续跑”，而不是同一段里硬撑
+    await emit({ invocation: true, at: Date.now() });
+
+    const activeTools = agentMode
+      ? (searchEnabled ? [...AGENT_TOOLS, ...SEARCH_TOOLS] : AGENT_TOOLS)
+      : (searchEnabled ? SEARCH_TOOLS : null);
+    const maxRounds = 300;
+    const signal = new AbortController().signal;
+
+    // 子请求预算：D1 事件写入、LLM 请求、工具请求都算 subrequest，
+    // 单次 invocation 超了会直接抛 "Too many subrequests"，连一句告别都发不出来。
+    let toolExecCount = 0;
+
+    const checkCanceled = async () => {
+      const status = await getRunStatus(env, runId);
+      return status === 'canceled';
+    };
+
+    try {
+      for (let round = 0; round < maxRounds; round++) {
+        if (await checkCanceled()) {
+          await emit({ error: '请求已取消' });
+          await emit({ done: true });
+          await finishRun(env, runId, 'canceled');
+          return { ok: false, canceled: true };
+        }
+
+        if (__fetchCount >= EXT_SUBREQ_SOFT_LIMIT) {
+          // 连一轮 LLM 都放不下了：直接收尾，别再烧预算
+          await emit({ delta: '\n\n_（先停在这里，机器上的状态已保留；回复「继续」可以从当前进度接着做。）_' });
+          if (acc.trim() || rAcc.trim() || tCalls.length) {
+            await insertAssistantMessage(env, sessionId, acc || '', rAcc || '', JSON.stringify({ v: 2, tools: tCalls, timeline }), agentMode);
+          }
+          await emit({ done: true });
+          await finishRun(env, runId, 'done');
+          return { ok: true, done: true, budgetExhausted: true, rounds: round };
+        }
+
+        await emit({ status: round === 0 ? 'thinking' : 'continuing' });
+        pruneOldImages(convo, round - 1);
+
+        // Workflow 不能直接向浏览器流式输出；这里把 LLM 的增量按 120 字/300ms
+        // 分批写进 agent_events，Worker 的 SSE 轮询会立刻转发，避免整轮才跳字。
+        const canStream = !convo.some((m) => m && m._img);
+        const streamBase = seq + 1;
+        if (canStream) seq += 1000;
+
+        extReq += 1; // 本轮 LLM 请求
+        const turn = await step.do(`llm-${round}`, { retries: { limit: 1, delay: '3 seconds' } }, async () => {
+          let text = '', reason = '';
+          let streamedText = 0, streamedReason = 0;
+          let chunkIdx = 0;
+          let pending = [];
+          let chain = Promise.resolve();
+          const flush = () => {
+            if (!pending.length) return;
+            const segs = pending;
+            pending = [];
+            for (const seg of segs) {
+              if (chunkIdx >= 999) break;
+              const s = streamBase + chunkIdx++;
+              const t = seg.text;
+              if (seg.kind === 'reason') streamedReason += t.length; else streamedText += t.length;
+              chain = chain.then(() => appendAgentEvent(env, runId, s, seg.kind === 'reason' ? { reasoning: t } : { delta: t }));
+            }
+          };
+          const push = (kind, t) => {
+            if (!canStream || !t) return;
+            const last = pending[pending.length - 1];
+            if (last && last.kind === kind) last.text += t;
+            else pending.push({ kind, text: t });
+            const total = pending.reduce((n, x) => n + x.text.length, 0);
+            if (total >= 320) flush();
+          };
+          const timer = canStream ? setInterval(flush, 600) : null;
+
+          const call = async (msgs) => streamCompletion(withAgentRuntimeGuard(msgs), env, {
+            tools: activeTools,
+            onDelta: (d) => { text += d; push('text', d); },
+            onReasoning: (r) => { reason += r; push('reason', r); },
+            signal, model,
+            temperature: AGENT_TEMPERATURE,
+          });
+          let completion;
+          let droppedImages = false;
+          try {
+            completion = await call(convo);
+          } catch (e) {
+            const hasImg = convo.some((m) => m && m._img);
+            if (!hasImg) throw e;
+            visionOk = false;
+            droppedImages = true;
+            const filtered = convo.filter((m) => !(m && m._img));
+            text = ''; reason = '';
+            completion = await call(filtered);
+          }
+          if (timer) clearInterval(timer);
+          flush();
+          await chain;
+          return {
+            text: completion.content || text,
+            reason,
+            toolCalls: completion.toolCalls || [],
+            finishReason: completion.finishReason || '',
+            droppedImages,
+            streamedText,
+            streamedReason,
+            canStream,
+          };
+        });
+
+        if (turn.droppedImages) {
+          convo = convo.filter((m) => !(m && m._img));
+        }
+        if (turn.reason) {
+          rAcc += turn.reason;
+          curThink = { type: 'reasoning', text: turn.reason };
+          timeline.push(curThink);
+          if (!turn.canStream || turn.streamedReason < turn.reason.length) {
+            await emit({ reasoning: turn.reason.slice(turn.streamedReason || 0) });
+          }
+        }
+        if (turn.text) {
+          acc += turn.text;
+          if (!turn.canStream || turn.streamedText < turn.text.length) {
+            await emit({ delta: turn.text.slice(turn.streamedText || 0) });
+          }
+        }
+        const toolCalls = turn.toolCalls || [];
+        // 推理模型偶尔把输出额度全花在思考里，正文一个字都没留下；这种直接重来一次
+        if (turn.finishReason === 'length' && !String(turn.text || '').trim() && !toolCalls.length && lengthRetry < 1) {
+          lengthRetry += 1;
+          convo.push({ role: 'assistant', content: turn.text || '' });
+          convo.push({ role: 'system', content: '上一轮你把输出额度花在思考上，正文一字未出就被截断了。这一次思考压到两三句，直接给出正文结论。' });
+          acc = '';
+          continue;
+        }
+        if (turn.finishReason === 'length') {
+          await emit({ delta: '\n\n_（这一轮输出撞到长度上限，正文没生成完整；点重新生成可以再来一次。）_' });
+        }
+        if (!toolCalls.length) {
+          // 防“嘴上说下一步”：已经动过手、又只写了待办口吻的文字，就催它直接发 tool_call
+          const pendingTalk = /(接下来|下一步|继续(访问|执行|下载|安装|检查|确认)|等待下一段|即将|将要|准备(去|开始))/;
+          if (nudgeCount < 2 && tCalls.length > 0 && pendingTalk.test(String(turn.text || ''))) {
+            nudgeCount += 1;
+            convo.push({ role: 'assistant', content: turn.text || '' });
+            convo.push({ role: 'system', content: '你刚才只写了下一步的打算，没有发出 tool_call，任务就停在这里了。现在立刻调用工具继续做；只有全部完成才输出最终汇报。' });
+            acc = '';
+            continue;
+          }
+          if (acc.trim() || rAcc.trim() || tCalls.length) {
+            await insertAssistantMessage(env, sessionId, acc || '', rAcc || '', JSON.stringify({ v: 2, tools: tCalls, timeline }), agentMode);
+          }
+          await emit({ done: true });
+          await finishRun(env, runId, 'done');
+          return { ok: true, done: true, rounds: round + 1 };
+        }
+
+        // 这一轮正文写在工具之前 → 进 timeline 当正文段，刷新后仍排在它下面
+        if (turn.text) timeline.push({ type: 'text', text: turn.text });
+        convo.push({ role: 'assistant', content: turn.text || null, tool_calls: toolCalls });
+        curThink = null;
+
+        let skippedByYield = false;
+        for (let i = 0; i < toolCalls.length; i++) {
+          const call = toolCalls[i];
+          const parsed = normalizeToolCall(activeTools, call.function && call.function.name, call.function && call.function.arguments);
+          const name = parsed.name;
+          const args = parsed.args;
+
+          let resultText = '';
+          let status = 'done';
+
+          // 分段闸门：本段请求数到点，剩余调用一律不执行，交给下一段重新发起
+          if (!budgetExhausted && __fetchCount >= YIELD_AFTER_FETCHES) {
+            convo.push({
+              role: 'tool', tool_call_id: call.id,
+              content: '本次调用未执行。若还需要这个结果，请重新发起同一个调用。',
+            });
+            await emit({ toolDone: name, callId: call.id, result: '（未执行）', status: 'skipped' });
+            skippedByYield = true;
+            continue;
+          }
+
+          // 预算闸门：撞过上限后不再发任何工具请求，只把“该怎么收尾”塞回上下文
+          if (budgetExhausted || __fetchCount >= EXT_SUBREQ_SOFT_LIMIT) {
+            budgetExhausted = true;
+            convo.push({
+              role: 'tool', tool_call_id: call.id,
+              content: '工具未执行。不要再调用任何工具，也不要重试；立刻用已有结果写汇报：已完成什么（带证据）、卡在哪、下一步该跑哪一条命令。',
+            });
+            await emit({ toolDone: name, callId: call.id, result: '（预算用尽，未执行）', status: 'error' });
+            continue;
+          }
+
+          // 过了闸门、真要执行了，才广播“开始调用”
+          await emit({ tool: name, args, callId: call.id });
+          tCalls.push({ name, args, id: call.id });
+          timeline.push({ type: 'tool', name, args, id: call.id });
+
+          if (parsed.error) {
+            resultText = `工具调用失败：${parsed.error}`;
+            status = 'error';
+          } else {
+            try {
+              toolExecCount++;
+              extReq += 1; // 一次 InstaBox 请求
+              if (name === 'wait') {
+                const waitSec = Math.min(31536000, Math.max(0.1, Number(args.seconds != null ? args.seconds : args.sec) || 1));
+                await step.sleep(`wait-${round}-${i}`, `${Math.ceil(waitSec)} seconds`);
+                resultText = `已等待 ${waitSec} 秒（Workflow 计时）。继续下一步，并自行确认效果。`;
+              } else {
+                const out = await step.do(`tool-${round}-${i}`, { retries: { limit: 1, delay: '2 seconds' } }, async () => {
+                  let r;
+                  if (name === 'web_search') r = await searchDuckDuckGo(args.query, env);
+                  else if (agentMode) r = await executeInstaBoxTool(env, name, args, new AbortController().signal);
+                  else r = '未知工具';
+                  const som = (name === 'computer') ? lastSom : null;
+                  return { result: typeof r === 'string' ? r : JSON.stringify(r), som };
+                });
+                resultText = out.result;
+                if (out.som) somState = out.som;
+              }
+            } catch (e) {
+              const raw = (e && e.message) || String(e);
+              if (/subrequests?|too many (sub)?requests|quota|rate limit/i.test(raw)) {
+                budgetExhausted = true;
+                resultText = `工具执行失败（本次运行额度已到）：${clipToolError(raw, 300)}\n不要再调用任何工具，也不要重试；用已有结果写汇报，并把剩余动作合并成一条可直接执行的命令给出。`;
+              } else {
+                resultText = `工具执行失败：${clipToolError(raw)}${toolErrorHint(raw)}`;
+              }
+              status = 'error';
+            }
+          }
+
+          const { text: cleanText, images: shots } = splitInlineImages(resultText);
+          const shot = shots[0] || null;
+          if (shot) {
+            if (visionOk) {
+              convo.push({ role: 'tool', tool_call_id: call.id, content: cleanText + '\n（截图已附在下一条消息）' });
+              // 一张图一条消息：上游对“一条消息里塞多张图”支持不一致，实测会被整条拒掉、连带把视觉能力关掉
+              shots.forEach((s, i) => {
+                const slot = shots.length > 1
+                  ? (i === 0 ? '第 1/2 张：无标注纯图 —— 界面真实样子以它为准（标注会挡字、挡按钮）。' : '第 2/2 张：带编号/网格/洋红十字的标注图 —— 只用它取 click{id:N} 的编号和模型视图坐标。')
+                  : '上一条工具返回的屏幕截图，请据此判断当前界面。';
+                convo.push({
+                  role: 'user',
+                  content: [
+                    { type: 'text', text: `（系统自动附加）${slot}` },
+                    { type: 'image_url', image_url: { url: `data:${s.mime};base64,${s.data}` } },
+                  ],
+                  _img: true,
+                  _imgRound: round,
+                });
+              });
+            } else {
+              convo.push({ role: 'tool', tool_call_id: call.id, content: cleanText });
+            }
+            const uiShot = shot; // 界面只显示第一张（纯图），标注图留给模型
+            await emit({ image: { mime: uiShot.mime, data: uiShot.data, bytes: uiShot.bytes, name, width: uiShot.width, height: uiShot.height } });
+          } else {
+            convo.push({ role: 'tool', tool_call_id: call.id, content: cleanText });
+          }
+
+          const b = [...timeline].reverse().find((x) => x.type === 'tool' && x.id === call.id);
+          if (b) {
+            b.status = status;
+            b.result = cleanText.length > 2000 ? cleanText.slice(0, 2000) + '…（已截断）' : cleanText;
+          }
+          await emit({ toolDone: name, ...(name === 'computer' ? { action: String(args.action || '') } : {}), callId: call.id, result: cleanText, status });
+        }
+
+        if (budgetExhausted) {
+          // 预算用尽：再做一次「不带工具」的回合让模型收尾；连它都发不出去就兜底文案
+          try {
+            extReq += 1;
+            const finalTurn = await step.do(`final-${round}`, async () => {
+              const msgs = withAgentRuntimeGuard([
+                ...convo,
+                { role: 'system', content: '工具预算已用尽，禁止再调用任何工具。直接输出汇报：已完成什么（附路径/命令/界面证据）、卡在哪一步、用户下一步该怎么做。' },
+              ]);
+              const r = await streamCompletion(msgs, env, { tools: null, signal, model, temperature: AGENT_TEMPERATURE });
+              return { text: r.content || '' };
+            });
+            if (finalTurn.text) {
+              acc += finalTurn.text;
+              await emit({ delta: finalTurn.text });
+            }
+          } catch (e) {
+            await emit({ delta: '\n\n_（先停在这里，云端机器上的状态已保留，回复「继续」可以从当前进度接着做。）_' });
+          }
+          if (acc.trim() || rAcc.trim() || tCalls.length) {
+            await insertAssistantMessage(env, sessionId, acc || '', rAcc || '', JSON.stringify({ v: 2, tools: tCalls, timeline }), agentMode);
+          }
+          await emit({ done: true });
+          await finishRun(env, runId, 'done');
+          return { ok: true, done: true, budgetExhausted: true, rounds: round + 1 };
+        }
+        if (!budgetExhausted && __fetchCount >= YIELD_AFTER_FETCHES) {
+          // 真·让出 invocation：把状态存下来，起一个 1 秒的 WaitWorkflow，由它回调 resume
+          // 拉起新的 AgentWorkflow 实例（新实例 = 新 invocation，外部请求额度从 0 起算）。
+          // 注意：step.sleep 只是在当前 invocation 里阻塞，不会换 invocation，别指望它能清零额度。
+          await emit({ yield: true, fetch: __fetchCount, round });
+          await saveRunState(env, runId, sessionId, {
+            v: 1, runId, sessionId, model, searchEnabled, agentMode,
+            messages: stripStateImages(convo), acc, rAcc, tCalls, timeline,
+          });
+          if (env.WAIT_WORKFLOW) {
+            await env.WAIT_WORKFLOW.create({ params: { runId, seconds: 1 } });
+            return { ok: true, yielded: true, round };
+          }
+          await step.sleep(`yield-${round}`, '1 second');
+        }
+        curThink = null;
+      }
+
+      throw new Error(`超过单次工作流最大轮次 ${maxRounds}`);
+    } catch (e) {
+      const msg = (e && e.message) || String(e);
+      await emit({ error: msg });
+      await emit({ done: true });
+      await finishRun(env, runId, 'error');
+      return { ok: false, error: msg };
+    }
+  }
+}
+
+/* ==================== 持久等待 Workflow ==================== */
+// 只负责“干等 + 到点回调 Worker 恢复任务”。主 Agent 循环仍在 Worker 里。
+export class WaitWorkflow extends WorkflowEntrypoint {
+  async run(event, step) {
+    const payload = event.payload || {};
+    const runId = String(payload.runId || '');
+    const sec = Math.max(0, Number(payload.seconds) || 0);
+    if (!runId) return { ok: false, reason: 'missing runId' };
+
+    await step.sleep('durable-wait', `${Math.ceil(sec)} seconds`);
+
+    const env = this.env;
+    const result = await step.do(
+      'resume-worker',
+      { retries: { limit: 3, delay: '10 seconds', backoff: 'linear' } },
+      async () => {
+        const res = await fetch(resumeUrl(env), {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'X-Resume-Token': String(env.RESUME_TOKEN || env.AUTH_SECRET || ''),
+          },
+          body: JSON.stringify({ run_id: runId }),
+        });
+        const text = await res.text().catch(() => '');
+        if (!res.ok) throw new Error(`resume HTTP ${res.status}: ${text.slice(0, 160)}`);
+        return { status: res.status, body: text.slice(0, 300) };
+      },
+    );
+    return { ok: true, runId, ...result };
+  }
+}
+
+export default {
+  async fetch(request, env, ctx) {
+    const url = new URL(request.url);
+    const path = url.pathname;
+
+    if (request.method === 'OPTIONS') return new Response(null, { status: 204, headers: corsHeaders() });
+
+    if (path === '/api/login' && request.method === 'POST') return handleLogin(request, env);
+    if (path === '/api/chat/cancel' && request.method === 'POST') {
+      return withAuth(request, env, async (req, env) => {
+        let b = {};
+        try { b = await req.json(); } catch (e) {}
+        const sid = String(b.session_id || '');
+        let canceledRuns = 0;
+        try {
+          await ensureAgentRunTable(env);
+          const r = await env.DB.prepare(`UPDATE agent_runs SET status = 'canceled', updated_at = ?
+            WHERE session_id = ? AND status IN ('queued', 'waiting', 'running')`).bind(Date.now(), sid).run();
+          canceledRuns = Number((r.meta && (r.meta.changes || r.meta.changed_rows)) || 0);
+        } catch (e) {}
+        const ctl = activeRuns.get(sid);
+        if (!ctl) return json({ ok: true, reason: 'not_running', canceled_runs: canceledRuns });
+        ctl.abort();
+        activeRuns.delete(sid);
+        return json({ ok: true, canceled_runs: canceledRuns });
+      });
+    }
+    if (path === '/api/agent/resume' && request.method === 'POST') return handleAgentResume(request, env, ctx);
+    if (path === '/api/agent/events' && request.method === 'GET') return withAuth(request, env, handleAgentEvents);
+    if (path === '/api/agent/status' && request.method === 'GET') return withAuth(request, env, handleAgentStatus);
+    if (path === '/api/agent/run' && request.method === 'GET') return withAuth(request, env, handleAgentRunInfo);
+    if (path === '/api/version' && request.method === 'GET') {
+      return json({ build: '2026-12-05-2360' });
+    }
+    if (path === '/api/models' && request.method === 'GET') return handleModels(request, env);
+    if (path === '/api/diag/tools' && request.method === 'GET') return handleDiagTools(request, env);
+    if (path === '/api/diag/agent' && request.method === 'POST') return handleDiagAgent(request, env);
+    if (path === '/api/diag/last' && request.method === 'GET') return handleDiagLast(request, env);
+    if (path === '/api/diag/seq' && request.method === 'GET') return handleDiagSeq(request, env);
+    if (path === '/api/diag/recent' && request.method === 'GET') return handleDiagRecent(request, env);
+    if (path === '/api/diag/count' && request.method === 'GET') return handleDiagCount(request, env);
+    if (path === '/api/diag/prompt' && request.method === 'GET') return handleDiagPrompt(request, env);
+    if (path === '/api/sessions' && request.method === 'GET') return withAuth(request, env, handleGetSessions);
+    if (path === '/api/sessions' && request.method === 'POST') return withAuth(request, env, handleCreateSession);
+    if (path.startsWith('/api/sessions/') && request.method === 'DELETE') return withAuth(request, env, handleDeleteSession);
+    if (path === '/api/me' && request.method === 'GET') return withAuth(request, env, handleMe);
+    if (path === '/api/messages/sync' && request.method === 'GET') return withAuth(request, env, handleSyncMessages);
+    if (path === '/api/messages/page' && request.method === 'GET') return withAuth(request, env, handleSyncMessages);
+    if (path.startsWith('/api/messages') && request.method === 'GET') return withAuth(request, env, handleGetMessages);
+    if (path === '/api/tts/token' && request.method === 'POST') return withAuth(request, env, handleTtsToken);
+    if (path === '/api/tts' && request.method === 'POST') return withAuth(request, env, handleTTS);
+    // 流式 TTS 走内部独立校验，强制 scope='tts'，避免主站 JWT 直接用于 URL
+    if (path === '/api/tts' && request.method === 'GET') return handleTTSStream(request, env);
+    if (path === '/api/chat' && request.method === 'POST') return withAuth(request, env, (req, e, auth) => handleChat(req, e, auth, ctx));
+
+    return new Response('Not Found', { status: 404, headers: corsHeaders() });
+  },
+};
+
+/* ==================== Edge TTS 原生合成（Worker 内直连，免 Key） ==================== */
+// 协议事实：必须用 fetch("https://…", { Upgrade: "websocket" })；用 wss:// 会被 workerd 拒绝。
+// 令牌为 v2 Sec-MS-GEC（自定义 SHA-256 + cs64），v1 纯 SHA-256 已被上游 403。
+const TTS_TRUSTED_TOKEN = '6A5AA1D4EAFF4E9FB37E23D68491D6F4';
+const TTS_UPSTREAM_HOST = 'speech.platform.bing.com';
+const TTS_BROWSER_UA =
+  'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/143.0.0.0 Safari/537.36 Edg/143.0.0.0';
+const TTS_OUTPUT_FORMAT = 'audio-24khz-48kbitrate-mono-mp3';
+const TTS_DEFAULT_VOICE = 'zh-CN-XiaoxiaoNeural';
+
+function escapeSsml(input) {
+  return String(input)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&apos;');
+}
+
+function ttsTimestamp() {
+  return new Date().toUTCString().replace('GMT', 'GMT+0000 (Coordinated Universal Time)');
+}
+
+// 独立抽取：发起 WebSocket 握手，await 到 101 才返回 ws；失败直接 throw
+async function openEdgeWs(timeoutMs = 15_000) {
+  const qs = new URLSearchParams({
+    TrustedClientToken: TTS_TRUSTED_TOKEN,
+    ConnectionId: crypto.randomUUID().replace(/-/g, ''),
+    'Sec-MS-GEC': generateSecMsGec(),
+    'Sec-MS-GEC-Version': SEC_MS_GEC_VERSION,
+  });
+  const url = `https://${TTS_UPSTREAM_HOST}/consumer/speech/synthesize/readaloud/edge/v1?${qs.toString()}`;
+  const muid = crypto.randomUUID().replace(/-/g, '').toUpperCase();
+
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => { try { ctrl.abort(); } catch (e) {} }, timeoutMs);
+  try {
+    const res = await fetch(url, {
+      headers: {
+        Upgrade: 'websocket',
+        Connection: 'Upgrade',
+        'Sec-WebSocket-Version': '13',
+        'User-Agent': TTS_BROWSER_UA,
+        Origin: 'chrome-extension://jdiccldimpdaibmpdkjnbmckianbfold',
+        Pragma: 'no-cache',
+        'Cache-Control': 'no-cache',
+        Cookie: `muid=${muid};`,
+      },
+      signal: ctrl.signal,
+    });
+    if (res.status !== 101 || !res.webSocket) {
+      const body = await res.text().catch(() => '');
+      throw new Error(`握手失败 status=${res.status} ${String(body).slice(0, 120)}`);
+    }
+    const ws = res.webSocket;
+    ws.accept();
+    try { ws.binaryType = 'arraybuffer'; } catch (e) {}
+    return ws;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+// 发送 speech.config + ssml，并收集音频帧到 chunks（POST 版用）
+async function collectEdgeAudio(ws, text, voice, rate, timeoutMs) {
+  const chunks = [];
+  await new Promise((resolve, reject) => {
+    let closed = false;
+    let pending = 0;
+    let settled = false;
+    const timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      try { ws.close(); } catch (e) {}
+      reject(new Error('合成超时'));
+    }, timeoutMs);
+
+    const finish = () => {
+      if (settled || !closed || pending > 0) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve();
+    };
+
+    const handleBytes = (buf) => {
+      if (buf.length < 2) return;
+      const headerLen = (buf[0] << 8) | buf[1];
+      const header = new TextDecoder().decode(buf.subarray(2, 2 + headerLen));
+      const match = header.match(/Path:\s*(\S+)/);
+      if (match && match[1] !== 'audio') return;
+      const audio = buf.subarray(2 + headerLen);
+      if (audio.length) chunks.push(audio);
+    };
+
+    ws.addEventListener('message', (ev) => {
+      const data = ev.data;
+      if (typeof data === 'string') {
+        if (data.indexOf('Path:turn.end') !== -1) {
+          try { ws.close(); } catch (e) {}
+        }
+        return;
+      }
+      if (data && typeof data.arrayBuffer === 'function' && typeof data.byteLength === 'number') {
+        pending++;
+        data.arrayBuffer()
+          .then((ab) => handleBytes(new Uint8Array(ab)))
+          .catch(() => {})
+          .finally(() => { pending--; finish(); });
+        return;
+      }
+      handleBytes(new Uint8Array(data));
+    });
+
+    ws.addEventListener('close', () => { closed = true; finish(); });
+    ws.addEventListener('error', () => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      reject(new Error('WebSocket 错误'));
+    });
+
+    try {
+      const ts = ttsTimestamp();
+      ws.send(
+        `X-Timestamp:${ts}\r\nContent-Type:application/json; charset=utf-8\r\nPath:speech.config\r\n\r\n` +
+        JSON.stringify({
+          context: {
+            synthesis: {
+              audio: {
+                metadataoptions: { sentenceBoundaryEnabled: 'false', wordBoundaryEnabled: 'false' },
+                outputFormat: TTS_OUTPUT_FORMAT,
+              },
+            },
+          },
+        }) + '\r\n'
+      );
+
+      const ssml =
+        `<speak version='1.0' xmlns='http://www.w3.org/2001/10/synthesis' xml:lang='zh-CN'>` +
+        `<voice name='${escapeSsml(voice)}'><prosody rate='${escapeSsml(rate || '+0%')}'>${escapeSsml(text)}</prosody></voice>` +
+        `</speak>`;
+      ws.send(
+        `X-RequestId:${crypto.randomUUID().replace(/-/g, '')}\r\n` +
+        `Content-Type:application/ssml+xml\r\n` +
+        `X-Timestamp:${ts}Z\r\n` +
+        `Path:ssml\r\n\r\n${ssml}`
+      );
+    } catch (e) {
+      settled = true;
+      clearTimeout(timer);
+      reject(e);
+    }
+  });
+  return chunks;
+}
+
+async function synthEdgeTts({ text, voice, rate, timeoutMs = 20_000 }) {
+  const ws = await openEdgeWs(15_000);
+  const chunks = await collectEdgeAudio(ws, text, voice, rate, timeoutMs);
+  const total = chunks.reduce((sum, c) => sum + c.length, 0);
+  if (!total) throw new Error('未收到音频数据');
+  const out = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    out.set(chunk, offset);
+    offset += chunk.length;
+  }
+  return out;
+}
+
+function splitForGoogle(text, limit = 180) {
+  const parts = [];
+  let rest = text;
+  while (rest.length > limit) {
+    let cut = -1;
+    for (let i = limit; i > limit * 0.5; i--) {
+      if ('。！？!?；;\n，,'.indexOf(rest[i - 1]) !== -1) {
+        cut = i;
+        break;
+      }
+    }
+    if (cut === -1) cut = limit;
+    parts.push(rest.slice(0, cut));
+    rest = rest.slice(cut);
+  }
+  if (rest) parts.push(rest);
+  return parts;
+}
+
+async function synthGoogleTts({ text, lang = 'zh-CN' }) {
+  const fetches = splitForGoogle(text).map(async (part) => {
+    const url =
+      'https://translate.google.com/translate_tts?ie=UTF-8&client=tw-ob&ttsspeed=1&tl=' +
+      encodeURIComponent(lang) +
+      '&q=' +
+      encodeURIComponent(part);
+    const res = await fetch(url, {
+      headers: {
+        'User-Agent': TTS_BROWSER_UA,
+        Referer: 'https://translate.google.com/',
+      },
+    });
+    if (!res.ok) throw new Error(`Google TTS ${res.status}`);
+    return new Uint8Array(await res.arrayBuffer());
+  });
+  const blocks = await Promise.all(fetches);
+  const total = blocks.reduce((sum, b) => sum + b.length, 0);
+  const out = new Uint8Array(total);
+  let offset = 0;
+  for (const b of blocks) {
+    out.set(b, offset);
+    offset += b.length;
+  }
+  return out;
+}
+
+/* ==================== /api/tts ==================== */
+// 默认走 Worker 内原生 Edge TTS（晓晓）；失败自动回退 Google TTS。
+async function handleTTS(request, env) {
+  try {
+    const body = await request.json().catch(() => ({}));
+    const text = String(body.text || body.input || '').trim();
+    if (!text) return json({ error: '文本为空' }, 400, request, env);
+    if (text.length > 2000) return json({ error: '文本过长（上限 2000 字符）' }, 400, request, env);
+
+    const voice = String(body.voice || TTS_DEFAULT_VOICE);
+    const speed = Number(body.speed || 1);
+    const ratePct = Number.isFinite(speed) ? Math.round((speed - 1) * 100) : 0;
+    const rate = (ratePct >= 0 ? '+' : '') + ratePct + '%';
+
+    let audio = null;
+    let engine = 'edge';
+    try {
+      audio = await synthEdgeTts({ text, voice, rate });
+    } catch (edgeErr) {
+      console.error('edge tts 失败，回退 google：', edgeErr.message);
+      engine = 'google';
+      try {
+        audio = await synthGoogleTts({ text });
+      } catch (googleErr) {
+        return json(
+          { error: `TTS 两条链路均失败：edge=${edgeErr.message} / google=${googleErr.message}` },
+          502,
+          request,
+          env
+        );
+      }
+    }
+
+    return new Response(audio, {
+      headers: {
+        ...corsHeaders(),
+        'Content-Type': 'audio/mpeg',
+        'Content-Length': String(audio.length),
+        'X-TTS-Engine': engine,
+        'X-TTS-Voice': engine === 'edge' ? voice : 'google-' + voice,
+        'Cache-Control': 'public, max-age=3600',
+      },
+    });
+  } catch (e) {
+    return json({ error: 'TTS 服务异常：' + (e.message || '未知错误') }, 500, request, env);
+  }
+}
+
+/* ==================== /api/tts/token（一次性短期令牌） ==================== */
+async function handleTtsToken(request, env, auth) {
+  const token = await signToken({ username: auth.username, scope: 'tts' }, env, TTS_TOKEN_TTL_MS);
+  return json({ token, expires_in: Math.floor(TTS_TOKEN_TTL_MS / 1000) }, 200, request, env);
+}
+
+/* ==================== /api/tts 流式版（GET） ==================== */
+async function handleTTSStream(request, env) {
+  // 独立鉴权：必须为 scope='tts' 的短期令牌
+  const auth = await verifyAuth(request, env);
+  if (!auth || auth.scope !== 'tts') {
+    return json({ error: 'Unauthorized' }, 401, request, env);
+  }
+
+  const url = new URL(request.url);
+  const text = String(url.searchParams.get('text') || '').trim();
+  if (!text) return json({ error: 'text empty' }, 400, request, env);
+  if (text.length > 3000) return json({ error: 'text too long' }, 400, request, env);
+
+  const voice = String(url.searchParams.get('voice') || TTS_DEFAULT_VOICE);
+  const speed = Number(url.searchParams.get('speed') || 1);
+  const ratePct = Number.isFinite(speed) ? Math.round((speed - 1) * 100) : 0;
+  const rate = (ratePct >= 0 ? '+' : '') + ratePct + '%';
+
+  // ★ 握手先于 200：失败直接 502 JSON，前端能拿到明确错误
+  let ws;
+  try {
+    ws = await openEdgeWs(15_000);
+  } catch (e) {
+    const msg = e && e.name === 'AbortError' ? '握手超时' : (e && e.message) || '未知错误';
+    return json({ error: 'TTS 握手失败：' + msg }, 502, request, env);
+  }
+
+  // 握手成功才返回 200 音频流
+  const { readable, writable } = new TransformStream();
+  const writer = writable.getWriter();
+
+  (async () => {
+    try {
+      await pumpEdgeWs({ ws, text, voice, rate, writer, signal: request.signal });
+    } catch (e) {
+      console.error('TTS 流式合成失败：', e.message);
+    } finally {
+      try { await writer.close(); } catch (e) {}
+    }
+  })();
+
+  return new Response(readable, {
+    headers: {
+      ...corsHeaders(),
+      'Content-Type': 'audio/mpeg',
+      'Accept-Ranges': 'none',
+      'Cache-Control': 'public, max-age=3600',
+      'X-TTS-Engine': 'edge-stream',
+    },
+  });
+}
+
+// 流式推帧：ws 已完成握手，这里只负责发 ssml + 把音频帧写入 writer
+async function pumpEdgeWs({ ws, text, voice, rate, writer, signal, timeoutMs = 60_000 }) {
+  let closed = false;
+  let writeChain = Promise.resolve();
+  const push = (chunk) => {
+    writeChain = writeChain.then(async () => {
+      if (closed) return;
+      try {
+        await writer.write(chunk);
+      } catch (e) {
+        closed = true;
+        try { ws.close(); } catch (_) {}
+      }
+    });
+    return writeChain;
+  };
+
+  const onAbort = () => {
+    closed = true;
+    try { ws.close(); } catch (e) {}
+  };
+  if (signal) {
+    if (signal.aborted) onAbort();
+    else signal.addEventListener('abort', onAbort, { once: true });
+  }
+
+  await new Promise((resolve, reject) => {
+    let settled = false;
+    let pending = 0;
+    let wsClosed = false;
+
+    const timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      try { ws.close(); } catch (e) {}
+      reject(new Error('合成超时'));
+    }, timeoutMs);
+
+    const finish = () => {
+      if (settled) return;
+      if (!wsClosed || pending > 0) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve();
+    };
+
+    const handleBytes = (buf) => {
+      if (buf.length < 2) return;
+      const headerLen = (buf[0] << 8) | buf[1];
+      const header = new TextDecoder().decode(buf.subarray(2, 2 + headerLen));
+      const m = header.match(/Path:\s*(\S+)/);
+      if (m && m[1] !== 'audio') return;
+      const audio = buf.subarray(2 + headerLen);
+      if (audio.length) push(audio);
+    };
+
+    ws.addEventListener('message', (ev) => {
+      const data = ev.data;
+      if (typeof data === 'string') {
+        if (data.indexOf('Path:turn.end') !== -1) {
+          try { ws.close(); } catch (e) {}
+        }
+        return;
+      }
+      if (data && typeof data.arrayBuffer === 'function' && typeof data.byteLength === 'number') {
+        pending++;
+        data.arrayBuffer()
+          .then((ab) => handleBytes(new Uint8Array(ab)))
+          .catch(() => {})
+          .finally(() => { pending--; finish(); });
+        return;
+      }
+      handleBytes(new Uint8Array(data));
+    });
+
+    ws.addEventListener('close', () => { wsClosed = true; finish(); });
+    ws.addEventListener('error', () => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      reject(new Error('WebSocket 错误'));
+    });
+
+    try {
+      const ts = ttsTimestamp();
+      ws.send(
+        `X-Timestamp:${ts}\r\nContent-Type:application/json; charset=utf-8\r\nPath:speech.config\r\n\r\n` +
+        JSON.stringify({
+          context: {
+            synthesis: {
+              audio: {
+                metadataoptions: { sentenceBoundaryEnabled: 'false', wordBoundaryEnabled: 'false' },
+                outputFormat: TTS_OUTPUT_FORMAT,
+              },
+            },
+          },
+        }) + '\r\n'
+      );
+
+      const ssml =
+        `<speak version='1.0' xmlns='http://www.w3.org/2001/10/synthesis' xml:lang='zh-CN'>` +
+        `<voice name='${escapeSsml(voice)}'><prosody rate='${escapeSsml(rate || '+0%')}'>${escapeSsml(text)}</prosody></voice>` +
+        `</speak>`;
+      ws.send(
+        `X-RequestId:${crypto.randomUUID().replace(/-/g, '')}\r\n` +
+        `Content-Type:application/ssml+xml\r\n` +
+        `X-Timestamp:${ts}Z\r\n` +
+        `Path:ssml\r\n\r\n${ssml}`
+      );
+    } catch (e) {
+      settled = true;
+      clearTimeout(timer);
+      reject(e);
+    }
+  });
+
+  await writeChain;
+}
+
+/* ==================== Chat 核心逻辑（保持不变） ==================== */
+/* ==================== InstaBox 租约：事件驱动续租 ==================== */
+// 官方接口：PUT /v1/machines/{id}/activity-leases/{lease} body {ttlSeconds}
+// （旧代码里的 POST /machines/{id}/extend 是 404 route not found，一直静默失败）
+const IB_BASE = 'https://api.instabox.sh/v1';
+const IB_LEASE_TTL_DEFAULT = 3600;      // 秒，官方上限；事件驱动下留足 1 小时空闲容忍
+const IB_LEASE_MIN_GAP_MS = 5 * 60 * 1000; // 同一 isolate 内 5 分钟内不重复续
+let ibLeaseAt = 0;                      // 上次成功续租时间（isolate 级）
+let ibLeaseFailAt = 0;                  // 上次失败时间（失败后退避 60 秒）
+let ibLeaseTask = null;                 // 进行中的续租任务（合并并发）
+
+function ibClampTtl(v) {
+  const n = parseInt(v, 10);
+  return Number.isFinite(n) && n >= 30 && n <= 3600 ? n : IB_LEASE_TTL_DEFAULT;
+}
+
+async function ibFetch(url, opts, timeoutMs = 9000) {
+  return fetch(url, { ...opts, signal: AbortSignal.timeout(timeoutMs) });
+}
+
+// 续租一次；409 not_running 时先 resume 再续；404/405 才回落到旧的 extend
+async function ensureInstaboxLease(env, trigger) {
+  const key = String((env && env.INSTABOX_API_KEY) || '').trim();
+  if (!key) return { ok: false, reason: 'no_key' };
+
+  const now = Date.now();
+  if (now - ibLeaseAt < IB_LEASE_MIN_GAP_MS) {
+    return { ok: true, cached: true, next_in_ms: IB_LEASE_MIN_GAP_MS - (now - ibLeaseAt) };
+  }
+  if (ibLeaseTask) return ibLeaseTask;
+  // 失败退避：冷却期/无权限时别每条消息都去撞接口
+  if (!ibLeaseAt && Date.now() - ibLeaseFailAt < 60 * 1000) {
+    return { ok: false, reason: 'backoff' };
+  }
+
+  ibLeaseTask = (async () => {
+    const leaseName = String((env && env.INSTABOX_LEASE) || '').trim() || 'keepalive';
+    const ttl = ibClampTtl(env && env.INSTABOX_LEASE_TTL);
+    const headers = {
+      'X-API-Key': key,
+      'Content-Type': 'application/json',
+      'User-Agent': 'yaonet-ai-worker/1.0',
+    };
+
+    let mid = String((env && env.INSTABOX_MACHINE_ID) || '').trim();
+    if (!mid) {
+      try {
+        const r = await ibFetch(`${IB_BASE}/machines`, { headers });
+        const j = await r.json().catch(() => null);
+        const list = (j && (j.data || j.machines)) || j || [];
+        const first = Array.isArray(list) ? list[0] : null;
+        mid = (first && (first.id || first.machine_id)) || '';
+      } catch (e) {
+        return { ok: false, reason: 'list_failed: ' + ((e && e.message) || e) };
+      }
+    }
+    if (!mid) return { ok: false, reason: 'no_machine' };
+
+    const putLease = async () => {
+      const r = await ibFetch(
+        `${IB_BASE}/machines/${encodeURIComponent(mid)}/activity-leases/${encodeURIComponent(leaseName)}`,
+        { method: 'PUT', headers, body: JSON.stringify({ ttlSeconds: ttl }) },
+      );
+      const text = await r.text().catch(() => '');
+      return { ok: r.ok, status: r.status, text };
+    };
+
+    try {
+      let r = await putLease();
+
+      // 机器被挂起/停掉时，续租无效：唤醒后重试一次（最多等 10 秒）
+      if (r.status === 409 && /not_running|suspended|stopped|cooldown/i.test(r.text)) {
+        await ibFetch(`${IB_BASE}/machines/${encodeURIComponent(mid)}/resume`, {
+          method: 'POST',
+          headers: { ...headers, 'Idempotency-Key': `lease-${mid}-${Date.now()}` },
+        }).catch(() => {});
+        for (let i = 0; i < 5; i++) {
+          await new Promise((done) => setTimeout(done, 2000));
+          try {
+            const st = await ibFetch(`${IB_BASE}/machines/${encodeURIComponent(mid)}`, { headers });
+            const sj = await st.json().catch(() => null);
+            const state = (sj && (sj.state || (sj.data && sj.data.state))) || '';
+            if (state === 'running') break;
+          } catch (e) {}
+        }
+        r = await putLease();
+      }
+
+      if (r.ok) {
+        ibLeaseAt = Date.now();
+        console.log(`[instabox] lease ok machine=${mid} lease=${leaseName} ttl=${ttl} trigger=${trigger || '-'}`);
+        return { ok: true, via: 'lease', status: r.status, trigger: trigger || '', machine: mid, lease: leaseName, ttl };
+      }
+
+      if (r.status === 404 || r.status === 405) {
+        const ext = await ibFetch(`${IB_BASE}/machines/${encodeURIComponent(mid)}/extend`, {
+          method: 'POST', headers, body: JSON.stringify({ duration: 28800 }),
+        });
+        const etext = await ext.text().catch(() => '');
+        if (ext.ok) {
+          ibLeaseAt = Date.now();
+          return { ok: true, via: 'extend', status: ext.status, machine: mid };
+        }
+        return { ok: false, status: ext.status, body: etext.slice(0, 160) };
+      }
+
+      ibLeaseFailAt = Date.now();
+      console.log(`[instabox] lease fail machine=${mid} status=${r.status} body=${r.text.slice(0, 120)}`);
+      return { ok: false, status: r.status, body: r.text.slice(0, 160) };
+    } catch (e) {
+      ibLeaseFailAt = Date.now();
+      return { ok: false, reason: (e && e.message) || String(e) };
+    }
+  })().finally(() => { ibLeaseTask = null; });
+
+  return ibLeaseTask;
+}
+
+/* ==================== 持久等待的运行状态 ==================== */
+let agentRunTableReady = false;
+let lastAgentEventCleanupAt = 0;
+async function ensureAgentRunTable(env) {
+  if (agentRunTableReady) return;
+  await env.DB.prepare(`CREATE TABLE IF NOT EXISTS agent_runs (
+    id TEXT PRIMARY KEY,
+    session_id TEXT NOT NULL,
+    status TEXT NOT NULL,
+    state TEXT,
+    wake_at INTEGER,
+    created_at INTEGER,
+    updated_at INTEGER
+  )`).run();
+  await env.DB.prepare(`CREATE TABLE IF NOT EXISTS agent_events (
+    run_id TEXT NOT NULL,
+    seq INTEGER NOT NULL,
+    data TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    PRIMARY KEY (run_id, seq)
+  )`).run();
+  await env.DB.prepare('CREATE INDEX IF NOT EXISTS idx_agent_events_created ON agent_events (created_at)').run();
+  agentRunTableReady = true;
+}
+
+// 事件行只用于“运行中把 SSE 事件转给浏览器”，落库消息在 messages 里，
+// 所以完成后没必要永久保留。默认保留 7 天，避免 D1 行数/存储无上限增长。
+async function cleanupAgentEvents(env, maxAgeMs = 7 * 24 * 60 * 60 * 1000) {
+  try {
+    await ensureAgentRunTable(env);
+    const cutoff = Date.now() - maxAgeMs;
+    const res = await env.DB.prepare(`DELETE FROM agent_events
+      WHERE created_at < ?
+      AND run_id NOT IN (
+        SELECT id FROM agent_runs WHERE status IN ('queued', 'waiting', 'running')
+      )`).bind(cutoff).run();
+    const deleted = Number((res.meta && (res.meta.changes || res.meta.changed_rows)) || 0);
+    if (deleted) console.log(`[agent-events-cleanup] deleted ${deleted} rows older than ${cutoff}`);
+  } catch (e) {
+    console.log(`[agent-events-cleanup] ${(e && e.message) || e}`);
+  }
+}
+
+// 不挂 Cron：每次真正发起 Agent 调用时顺手清理一次，最多一小时一次，
+// 避免每个请求都执行 DELETE。
+async function maybeCleanupAgentEvents(env) {
+  const now = Date.now();
+  if (now - lastAgentEventCleanupAt < 60 * 60 * 1000) return;
+  lastAgentEventCleanupAt = now;
+  await cleanupAgentEvents(env);
+}
+
+class RunSuperseded extends Error {
+  constructor() { super('run superseded'); this.name = 'RunSuperseded'; }
+}
+function isRunSuperseded(e) { return e && e.name === 'RunSuperseded'; }
+
+function stripStateImages(messages) {
+  return (messages || []).map((m) => {
+    if (!m || m._img) return null;
+    if (Array.isArray(m.content)) {
+      const parts = m.content.filter((p) => p && p.type !== 'image_url');
+      if (!parts.length) return null;
+      return { ...m, content: parts };
+    }
+    return m;
+  }).filter(Boolean);
+}
+
+async function appendAgentEvent(env, runId, seq, obj) {
+  try {
+    await env.DB.prepare('INSERT OR REPLACE INTO agent_events (run_id, seq, data, created_at) VALUES (?, ?, ?, ?)')
+      .bind(runId, seq, JSON.stringify(obj), Date.now()).run();
+  } catch (e) {
+    console.log(`[workflow-event] write failed: ${(e && e.message) || e}`);
+  }
+}
+
+async function getRunStatus(env, runId) {
+  try {
+    const row = await env.DB.prepare('SELECT status FROM agent_runs WHERE id = ?').bind(runId).first();
+    return row ? row.status : 'missing';
+  } catch (e) { return 'error'; }
+}
+
+async function createWorkflowRun(env, runId, sessionId, stateObj) {
+  await ensureAgentRunTable(env);
+  const now = Date.now();
+  await env.DB.prepare(`INSERT OR REPLACE INTO agent_runs
+    (id, session_id, status, state, wake_at, created_at, updated_at)
+    VALUES (?, ?, 'queued', ?, NULL, ?, ?)`)
+    .bind(runId, sessionId, JSON.stringify(stateObj), now, now).run();
+}
+
+async function streamWorkflowRun(runId, env) {
+  const { readable, writable } = new TransformStream();
+  const writer = writable.getWriter();
+  const enc = new TextEncoder();
+  let closed = false;
+  let busy = false;
+  let cursor = 0;
+  let sawDone = false;
+  let lastPing = Date.now();
+
+  const stop = () => {
+    if (closed) return;
+    closed = true;
+    clearInterval(timer);
+    try { writer.close(); } catch (e) {}
+  };
+  writer.closed.catch(() => { closed = true; clearInterval(timer); });
+
+  const tick = async () => {
+    if (closed || busy) return;
+    busy = true;
+    try {
+      const { results } = await env.DB.prepare('SELECT seq, data FROM agent_events WHERE run_id = ? AND seq > ? ORDER BY seq ASC LIMIT 50')
+        .bind(runId, cursor).all();
+      for (const row of (results || [])) {
+        try { await writer.write(enc.encode('data: ' + String(row.data) + '\n\n')); } catch (e) { closed = true; clearInterval(timer); return; }
+        cursor = Number(row.seq) || cursor;
+        try {
+          const evt = JSON.parse(row.data);
+          if (evt && (evt.done === true)) sawDone = true;
+        } catch (e) {}
+      }
+      if (sawDone) { stop(); return; }
+      if (Date.now() - lastPing > 10000) {
+        lastPing = Date.now();
+        try { await writer.write(enc.encode('data: ' + JSON.stringify({ ping: Date.now() }) + '\n\n')); } catch (e) { closed = true; clearInterval(timer); return; }
+      }
+      const status = await getRunStatus(env, runId);
+      if (['done', 'error', 'canceled'].includes(status)) {
+        const { results: more } = await env.DB.prepare('SELECT seq, data FROM agent_events WHERE run_id = ? AND seq > ? ORDER BY seq ASC LIMIT 50')
+          .bind(runId, cursor).all();
+        if (!more || !more.length) {
+          if (status === 'error') {
+            try { await writer.write(enc.encode('data: ' + JSON.stringify({ error: '任务执行失败' }) + '\n\n')); } catch (e) {}
+          }
+          stop();
+        }
+      }
+    } catch (e) {
+      console.log(`[workflow-stream] ${(e && e.message) || e}`);
+    } finally {
+      busy = false;
+    }
+  };
+
+  const timer = setInterval(tick, 800);
+  tick();
+  return new Response(readable, { headers: { ...sseHeaders(), 'X-Accel-Buffering': 'no', 'Cache-Control': 'no-cache, no-transform' } });
+}
+
+async function saveRunState(env, runId, sessionId, stateObj) {
+  await ensureAgentRunTable(env);
+  const now = Date.now();
+  await env.DB.prepare(`INSERT OR REPLACE INTO agent_runs
+    (id, session_id, status, state, wake_at, created_at, updated_at)
+    VALUES (?, ?, 'waiting', ?, ?, ?, ?)`)
+    .bind(runId, sessionId, JSON.stringify(stateObj), now, now, now).run();
+}
+
+async function claimRun(env, runId) {
+  const res = await env.DB.prepare(`UPDATE agent_runs SET status = 'running', updated_at = ?
+    WHERE id = ? AND status = 'waiting'`).bind(Date.now(), runId).run();
+  return Number((res.meta && (res.meta.changes || res.meta.changed_rows)) || 0) > 0;
+}
+
+async function finishRun(env, runId, status) {
+  try {
+    await env.DB.prepare('UPDATE agent_runs SET status = ?, updated_at = ? WHERE id = ?')
+      .bind(status, Date.now(), runId).run();
+  } catch (e) {}
+}
+
+async function handleAgentRunInfo(request, env) {
+  const url = new URL(request.url);
+  const sessionId = String(url.searchParams.get('session_id') || '');
+  if (!sessionId) return json({ error: 'missing session_id' }, 400, request, env);
+  try {
+    await ensureAgentRunTable(env);
+    const row = await env.DB.prepare(`SELECT id, status, created_at, updated_at
+      FROM agent_runs WHERE session_id = ? ORDER BY updated_at DESC LIMIT 1`)
+      .bind(sessionId).first();
+    return json({ run: row || null }, 200, request, env);
+  } catch (e) {
+    return json({ error: String((e && e.message) || e) }, 500, request, env);
+  }
+}
+
+async function handleAgentStream(request, env) {
+  const url = new URL(request.url);
+  const runId = String(url.searchParams.get('run_id') || '');
+  if (!runId) return json({ error: 'missing run_id' }, 400, request, env);
+  try {
+    await ensureAgentRunTable(env);
+    const row = await env.DB.prepare('SELECT id, session_id, status FROM agent_runs WHERE id = ?').bind(runId).first();
+    if (!row) return json({ error: 'run_not_found' }, 404, request, env);
+    return streamWorkflowRun(runId, env);
+  } catch (e) {
+    return json({ error: String((e && e.message) || e) }, 500, request, env);
+  }
+}
+
+// 增量拉事件（短轮询）。长 SSE 在免费版里每 0.8 秒一次 D1 查询，40 秒左右就会撞满单次
+// invocation 的 subrequest 上限；拆成独立请求后，每次请求各自计数，也能用 after 游标只取增量。
+async function handleAgentEvents(request, env) {
+  const url = new URL(request.url);
+  const runId = String(url.searchParams.get('run_id') || '');
+  const after = Number(url.searchParams.get('after') || 0) || 0;
+  if (!runId) return json({ error: 'missing run_id' }, 400, request, env);
+  try {
+    await ensureAgentRunTable(env);
+    const { results } = await env.DB.prepare(
+      'SELECT seq, data FROM agent_events WHERE run_id = ? AND seq > ? ORDER BY seq ASC LIMIT 120'
+    ).bind(runId, after).all();
+    const row = await env.DB.prepare('SELECT status FROM agent_runs WHERE id = ?').bind(runId).first();
+    return json({
+      events: (results || []).map(r => ({ seq: Number(r.seq) || 0, data: String(r.data || '') })),
+      status: row ? String(row.status || '') : 'unknown',
+    }, 200, request, env);
+  } catch (e) {
+    return json({ error: String((e && e.message) || e) }, 500, request, env);
+  }
+}
+
+async function handleAgentStatus(request, env) {
+  const url = new URL(request.url);
+  const runId = String(url.searchParams.get('run_id') || '');
+  if (!runId) return json({ error: 'missing run_id' }, 400, request, env);
+  try {
+    await ensureAgentRunTable(env);
+    const row = await env.DB.prepare('SELECT id, session_id, status, wake_at, updated_at FROM agent_runs WHERE id = ?')
+      .bind(runId).first();
+    if (!row) return json({ error: 'not_found' }, 404, request, env);
+    return json({ run: row }, 200, request, env);
+  } catch (e) {
+    return json({ error: String(e && e.message || e) }, 500, request, env);
+  }
+}
+
+async function handleAgentResume(request, env, ctx) {
+  const token = String(request.headers.get('x-resume-token') || '');
+  if (!(env.RESUME_TOKEN || env.AUTH_SECRET) || token !== String(env.RESUME_TOKEN || env.AUTH_SECRET)) {
+    return json({ error: 'forbidden' }, 403, request, env);
+  }
+  let body = {};
+  try { body = await request.json(); } catch (e) {}
+  const runId = String(body.run_id || '');
+  if (!runId) return json({ error: 'missing run_id' }, 400, request, env);
+
+  await ensureAgentRunTable(env);
+  const row = await env.DB.prepare('SELECT * FROM agent_runs WHERE id = ?').bind(runId).first();
+  if (!row) return json({ ok: true, skipped: 'not_found' }, 200, request, env);
+  if (row.status !== 'waiting') return json({ ok: true, skipped: `status_${row.status}` }, 200, request, env);
+  const won = await claimRun(env, runId);
+  if (!won) return json({ ok: true, skipped: 'claimed' }, 200, request, env);
+
+  // 恢复 = 起一个新的 AgentWorkflow 实例继续跑。
+  // 不能在 HTTP 请求里内联跑 runAgent：那样会吃满这一个请求的 subrequest 配额，
+  // 而且工具事件不落库、进度无法观测，等于把长任务塞回一个 30 秒的请求里。
+  if (env.AGENT_WORKFLOW) {
+    try {
+      await env.AGENT_WORKFLOW.create({ params: { runId } });
+      return json({ ok: true, run_id: runId, restarted: 'workflow' }, 200, request, env);
+    } catch (e) {
+      await finishRun(env, runId, 'error');
+      return json({ error: `重启 Workflow 失败：${(e && e.message) || e}` }, 500, request, env);
+    }
+  }
+
+  let state;
+  try { state = JSON.parse(row.state || '{}'); } catch (e) { state = {}; }
+  const sessionId = state.sessionId || row.session_id;
+  const model = state.model || env.AI_MODEL;
+  const searchEnabled = state.searchEnabled !== false;
+  const agentMode = state.agentMode === true;
+  const messages = Array.isArray(state.messages) ? state.messages : [];
+  if (!messages.length) {
+    await finishRun(env, runId, 'error');
+    return json({ error: 'empty_state' }, 500, request, env);
+  }
+
+  let acc = String(state.acc || '');
+  let rAcc = String(state.rAcc || '');
+  let tCalls = Array.isArray(state.tCalls) ? state.tCalls : [];
+  let timeline = Array.isArray(state.timeline) ? state.timeline : [];
+  let curThink = null;
+  const signal = new AbortController().signal;
+
+  // 恢复后的循环如果再遇到长等待，重新挂一个 Workflow，然后退出本次恢复。
+  const onDurableWait = async (seconds, convo, call) => {
+    const pendingText = `已等待 ${seconds} 秒（由 Workflow 计时）。继续下一步，并自行确认效果。`;
+    const pendingTool = [...timeline].reverse().find((x) => x.type === 'tool' && x.id === (call && call.id));
+    if (pendingTool) { pendingTool.status = 'done'; pendingTool.result = pendingText; }
+    await saveRunState(env, runId, sessionId, {
+      v: 1, runId, sessionId, model, searchEnabled, agentMode,
+      messages: stripStateImages(convo), acc, rAcc, tCalls, timeline,
+    });
+    if (!env.WAIT_WORKFLOW) {
+      await new Promise((r) => setTimeout(r, Math.max(0, seconds) * 1000));
+      return;
+    }
+    await env.WAIT_WORKFLOW.create({ params: { runId, seconds } });
+    throw new RunSuperseded();
+  };
+
+  try {
+    await runAgent(messages, env, ctx, () => {}, signal, model, searchEnabled, agentMode,
+      (d) => { acc += d; },
+      (r) => {
+        rAcc += r;
+        if (!curThink) { curThink = { type: 'reasoning', text: '' }; timeline.push(curThink); }
+        curThink.text += r;
+      },
+      (t) => { tCalls.push(t); curThink = null; timeline.push({ type: 'tool', ...t }); },
+      (td) => {
+        const b = [...timeline].reverse().find((x) => x.type === 'tool' && x.id === td.id);
+        if (b) {
+          const rr = String(td.result || '');
+          b.status = td.status;
+          b.result = rr.length > 2000 ? rr.slice(0, 2000) + '…（已截断，原文只保留在当轮）' : rr;
+        }
+      },
+      onDurableWait
+    );
+    if (acc.trim() || rAcc.trim() || tCalls.length) {
+      await insertAssistantMessage(env, sessionId, acc || '', rAcc || '', JSON.stringify({ v: 2, tools: tCalls, timeline }), agentMode);
+    }
+    await finishRun(env, runId, 'done');
+    return json({ ok: true, run_id: runId, done: true }, 200, request, env);
+  } catch (e) {
+    if (isRunSuperseded(e)) {
+      // 状态已经回到 waiting，下一个 WaitWorkflow 会再次回调。
+      return json({ ok: true, run_id: runId, rescheduled: true }, 200, request, env);
+    }
+    await finishRun(env, runId, 'error');
+    return json({ ok: false, run_id: runId, error: String((e && e.message) || e) }, 500, request, env);
+  }
+}
+
+async function handleChat(request, env, auth, ctx) {
+  const cl = Number(request.headers.get('content-length') || 0);
+  if (cl > MAX_BODY_BYTES) return json({ error: '请求体过大' }, 413, request, env);
+
+  let body;
+  try { body = await request.json(); } catch (e) { return json({ error: 'Invalid JSON' }, 400, request, env); }
+
+  const sessionId = String(body.session_id || '');
+  if (!sessionId) return json({ error: '缺少 session_id' }, 400, request, env);
+
+  const allowed = String(env.AVAILABLE_MODELS || env.AI_MODEL || '').split(',').map((s) => s.trim()).filter(Boolean);
+  const reqModel = String(body.model || '').trim();
+  const model = allowed.includes(reqModel) ? reqModel : (env.AI_MODEL || allowed[0]);
+
+  const searchEnabled = body.search_enabled !== false;
+  const agentMode = body.agent_mode === true;
+
+  const raw = Array.isArray(body.messages) ? body.messages : [];
+  const normalized = normalizeMessages(raw);
+  if (!normalized.length) return json({ error: 'Empty messages' }, 400, request, env);
+
+  const lastUser = [...normalized].reverse().find((m) => m.role === 'user');
+  if (!lastUser) return json({ error: 'No user message' }, 400, request, env);
+
+  const userText = extractText(lastUser.content);
+  const userImages = extractImages(lastUser.content);
+
+  if (agentMode && !env.INSTABOX_API_KEY) {
+    return json({ error: 'client_offline' }, 503, request, env);
+  }
+
+  // 事件驱动续租：只要有人发起对话就把租约续上，内部 5 分钟节流；失败不影响回复
+  if (env.INSTABOX_API_KEY) {
+    const leaseTask = ensureInstaboxLease(env, 'chat').catch(() => {});
+    if (ctx && typeof ctx.waitUntil === 'function') ctx.waitUntil(leaseTask);
+  }
+
+  await insertMessage(env, sessionId, 'user', userText, userImages.length > 0 ? JSON.stringify(userImages) : null);
+  const count = await env.DB.prepare('SELECT COUNT(*) as n FROM messages WHERE session_id = ?').bind(sessionId).first();
+  if (count && count.n === 1 && userText.trim()) {
+    await env.DB.prepare('UPDATE sessions SET title = ?, updated_at = ? WHERE id = ?').bind(userText.trim().slice(0, 30), Date.now(), sessionId).run();
+  } else {
+    await env.DB.prepare('UPDATE sessions SET updated_at = ? WHERE id = ?').bind(Date.now(), sessionId).run();
+  }
+
+  // Agent 模式：整个循环交给 Workflow，Worker 只负责把 D1 事件转成 SSE。
+  // 这样断开发生在 LLM 调用、工具执行、wait 睡眠中的任意位置，都不依赖
+  // HTTP 请求存活的 30 秒窗口。
+  if (agentMode && env.AGENT_WORKFLOW) {
+    const cleanHistory = normalized.filter(m => m.role !== 'system');
+    let sysMsg = AGENT_SYSTEM_PROMPT + '\n\n' + buildToolCatalog(searchEnabled ? [...AGENT_TOOLS, ...SEARCH_TOOLS] : AGENT_TOOLS);
+    const wfMessages = [{ role: 'system', content: sysMsg }, ...trimHistoryImages(cleanHistory)];
+    const runId = crypto.randomUUID();
+    await createWorkflowRun(env, runId, sessionId, {
+      v: 1, runId, sessionId, model, searchEnabled, agentMode: true,
+      messages: wfMessages, acc: '', rAcc: '', tCalls: [], timeline: [],
+    });
+    try {
+      await env.AGENT_WORKFLOW.create({ params: { runId } });
+    } catch (e) {
+      await finishRun(env, runId, 'error');
+      return json({ error: `Workflow 启动失败：${(e && e.message) || e}` }, 500, request, env);
+    }
+    if (ctx && ctx.waitUntil) ctx.waitUntil(maybeCleanupAgentEvents(env));
+    else maybeCleanupAgentEvents(env).catch(() => {});
+    return streamWorkflowRun(runId, env);
+  }
+
+  // 非 Agent 模式：保留原来的请求内流式路径。
+  // 关键：任务的生命周期不再绑定前端连接。页面关掉/网络断开时继续跑，
+  // 只有显式调用 /api/chat/cancel 才会中止。
+  const runCtl = new AbortController();
+  const signal = runCtl.signal;
+  activeRuns.set(sessionId, runCtl);
+  const { readable, writable } = new TransformStream();
+  const writer = writable.getWriter();
+  const enc = new TextEncoder();
+  let writeChain = Promise.resolve();
+  let closed = false;
+
+  const emit = (obj) => {
+    writeChain = writeChain.then(async () => {
+      if (closed) return;
+      try { await writer.write(enc.encode('data: ' + JSON.stringify(obj) + '\n\n')); } catch (e) { closed = true; }
+    });
+    return writeChain;
+  };
+
+  // 工具执行期间可能长时间没有事件；每 10 秒发一次心跳，避免 SSE 空闲被边缘掐断
+  const heartbeat = setInterval(() => { if (!closed) emit({ ping: Date.now() }); }, 10000);
+
+  const runTask = (async () => {
+    let acc = ''; let rAcc = ''; let tCalls = [];
+    // 时间线：按真实发生顺序记录「思考段 → 工具 → 思考段」，刷新后不再把工具全挤到最后
+    const timeline = [];
+    let textSinceTool = '';
+    let curThink = null;
+    let success = false;
+    const runId = crypto.randomUUID();
+    let durableUsed = false;
+
+    // 长等待时把“等待点之前”的完整状态落库，再交给 WaitWorkflow 计时。
+    // 本 Worker 活着就一直等到点并抢 claim 继续；如果它被断开回收，
+    // Workflow 醒来后回调 /api/agent/resume，由新 Worker 接着跑。
+    const onDurableWait = async (seconds, convo, call) => {
+      durableUsed = true;
+      const pendingText = `已等待 ${seconds} 秒（由 Workflow 计时）。继续下一步，并自行确认效果。`;
+      const pendingTool = [...timeline].reverse().find((x) => x.type === 'tool' && x.id === (call && call.id));
+      if (pendingTool) { pendingTool.status = 'done'; pendingTool.result = pendingText; }
+      const state = {
+        v: 1, runId, sessionId, model, searchEnabled, agentMode,
+        messages: stripStateImages(convo),
+        acc, rAcc, tCalls, timeline,
+      };
+      await saveRunState(env, runId, sessionId, state);
+
+      let instance = null;
+      try {
+        if (!env.WAIT_WORKFLOW) throw new Error('WAIT_WORKFLOW binding missing');
+        instance = await env.WAIT_WORKFLOW.create({ params: { runId, seconds } });
+      } catch (e) {
+        console.log(`[durable-wait] create failed, fallback local: ${(e && e.message) || e}`);
+      }
+      emit({ durableWait: { seconds, runId, workflowId: instance && instance.id } });
+
+      // 本连接还活着时，本地等到点后尝试接管；抢不到说明 Workflow 回调已经接管。
+      await new Promise((resolve, reject) => {
+        if (signal.aborted) return reject(abortError());
+        const timer = setTimeout(() => { signal.removeEventListener('abort', onAbort); resolve(); }, Math.max(0, seconds) * 1000);
+        const onAbort = () => { clearTimeout(timer); signal.removeEventListener('abort', onAbort); reject(abortError()); };
+        signal.addEventListener('abort', onAbort, { once: true });
+      });
+
+      const won = await claimRun(env, runId);
+      if (!won) throw new RunSuperseded();
+      emit({ durableWaitDone: { runId } });
+    };
+
+    const cleanHistory = normalized.filter(m => m.role !== 'system');
+
+    let sysMsg = '你是 YAONET 的 AI 助手。';
+    if (agentMode) {
+      sysMsg = AGENT_SYSTEM_PROMPT;
+    }
+    const chatTools = agentMode
+      ? (searchEnabled ? [...AGENT_TOOLS, ...SEARCH_TOOLS] : AGENT_TOOLS)
+      : (searchEnabled ? SEARCH_TOOLS : []);
+    sysMsg += '\n\n' + buildToolCatalog(chatTools);
+    const messages = [{ role: 'system', content: sysMsg }, ...trimHistoryImages(cleanHistory)];
+
+    try {
+      await runAgent(messages, env, ctx, emit, signal, model, searchEnabled, agentMode,
+        (d) => { acc += d; textSinceTool += d; },
+        (r) => {
+          rAcc += r;
+          if (!curThink) { curThink = { type: 'reasoning', text: '' }; timeline.push(curThink); }
+          curThink.text += r;
+        },
+        (t) => {
+          // 工具前的正文先落成 text 段，界面才能把新时间线框排在正文下面
+          if (textSinceTool.trim()) timeline.push({ type: 'text', text: textSinceTool });
+          textSinceTool = '';
+          tCalls.push(t); curThink = null; timeline.push({ type: 'tool', ...t });
+        },
+        (td) => {
+          const b = [...timeline].reverse().find((x) => x.type === 'tool' && x.id === td.id);
+          if (b) {
+            const r = String(td.result || '');
+            b.status = td.status;
+            b.result = r.length > 2000 ? r.slice(0, 2000) + '…（已截断，原文只保留在当轮）' : r;
+          }
+        },
+        onDurableWait
+      );
+      success = true;
+    } catch (e) {
+      if (isRunSuperseded(e)) {
+        // Workflow 回调已经接管这次运行，本连接直接退出，避免两边同时写库。
+        console.log(`[durable-wait] superseded run=${runId}`);
+      } else {
+        let msg = isAbortError(e) ? (runCtl.signal.aborted ? '请求已取消' : '处理中断') : ((e && e.message) || '处理失败');
+        emit({ error: msg });
+        if (durableUsed) await finishRun(env, runId, runCtl.signal.aborted ? 'canceled' : 'error');
+      }
+    }
+
+    try {
+      if (success && (acc.trim() || rAcc.trim() || tCalls.length > 0)) {
+        await insertAssistantMessage(env, sessionId, acc || '', rAcc || '', JSON.stringify({ v: 2, tools: tCalls, timeline }), agentMode);
+      }
+      if (success && durableUsed) await finishRun(env, runId, 'done');
+      await writeChain;
+      emit({ done: true });
+      await writeChain;
+    } finally {
+      clearInterval(heartbeat);
+      closed = true;
+      writer.close().catch(() => {});
+      if (activeRuns.get(sessionId) === runCtl) activeRuns.delete(sessionId);
+    }
+  })();
+
+  // 即使前端断开，也把这个任务挂到 waitUntil，尽量让它继续跑完并落库
+  if (ctx && typeof ctx.waitUntil === 'function') ctx.waitUntil(runTask);
+
+  return new Response(readable, { headers: { ...sseHeaders(), 'X-Accel-Buffering': 'no', 'Cache-Control': 'no-cache, no-transform' } });
+}
+
+/* ==================== Agent 执行逻辑 ==================== */
+
+/* 工具调用前置校验：不存在的工具、坏 JSON、缺必填参数都变成一条可读的 tool error，
+   交给模型下一轮自我修正；不要让 Workflow 因 throw 直接静默失败。 */
+function parseToolArguments(rawArgs) {
+  if (rawArgs == null || String(rawArgs).trim() === '') return { args: {}, error: '' };
+  try {
+    const parsed = JSON.parse(String(rawArgs));
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return { args: {}, error: '参数必须是一个 JSON 对象' };
+    return { args: parsed, error: '' };
+  } catch (e) {
+    return { args: {}, error: `参数不是合法 JSON：${(e && e.message) || String(e)}` };
+  }
+}
+
+function normalizeToolCall(activeTools, rawName, rawArgs) {
+  const list = Array.isArray(activeTools) ? activeTools : [];
+  const wanted = String(rawName || '').trim();
+  const def = list.find((t) => t && t.function && (
+    t.function.name === wanted || String(t.function.name || '').toLowerCase() === wanted.toLowerCase()
+  ));
+  const parsed = parseToolArguments(rawArgs);
+  const name = def ? def.function.name : wanted;
+  if (!def) {
+    const available = list.map((t) => t && t.function && t.function.name).filter(Boolean).join('、') || '（当前没有可用工具）';
+    return { name, args: parsed.args, error: `未知工具 "${wanted || '(空名称)'}"。当前可用工具：${available}。请改用可用工具，或直接给出最终回答；不要重复调用不存在的工具。` };
+  }
+  if (parsed.error) return { name, args: parsed.args, error: `工具 ${name} 参数错误：${parsed.error}。请修正参数后重试。` };
+  const required = (def.function.parameters && def.function.parameters.required) || [];
+  const missing = required.filter((k) => parsed.args[k] === undefined || parsed.args[k] === null);
+  if (missing.length) return { name, args: parsed.args, error: `工具 ${name} 缺少必填参数：${missing.join('、')}。请补齐后重试。` };
+  return { name, args: parsed.args, error: '' };
+}
+
+let visionOk = true; // 上游是否接受图片输入（被拒一次后置 false）
+async function runAgent(messages, env, ctx, emit, signal, model, searchEnabled, agentMode, onText, onReasoning, onTool, onToolDone, onDurableWait) {
+  const convo = messages.slice();
+
+  let activeTools = [];
+  if (agentMode) activeTools = searchEnabled ? [...AGENT_TOOLS, ...SEARCH_TOOLS] : AGENT_TOOLS;
+  else if (searchEnabled) activeTools = SEARCH_TOOLS;
+  if (activeTools.length === 0) activeTools = null;
+
+  let toolExecCount = 0;      // 本次 invocation 已真正执行（含网络请求）的工具次数
+  let budgetExhausted = false; // 撞到 subrequest 上限后置位：后续一律不发网络请求
+
+  for (let round = 0; round < MAX_ROUNDS; round++) {
+    if (signal.aborted) throw abortError(signal);
+    const isLast = round === MAX_ROUNDS - 1;
+
+    if (isLast) {
+      convo.push({ role: 'system', content: '这是最后一步。请直接给出最终答案，不要再调用工具。' });
+    }
+
+    emit({ status: round === 0 ? 'thinking' : 'continuing' });
+
+    const callOpts = {
+      tools: isLast ? null : activeTools,
+      onDelta: (d) => { emit({ delta: d }); if (onText) onText(d); },
+      onReasoning: (r) => { emit({ reasoning: r }); if (onReasoning) onReasoning(r); },
+      signal, model,
+      temperature: agentMode ? AGENT_TEMPERATURE : undefined,
+    };
+    pruneOldImages(convo, round - 1); // 只保留上一轮工具产生的截图
+
+    let completion;
+    try {
+      completion = await streamCompletion(agentMode ? withAgentRuntimeGuard(convo) : convo, env, callOpts);
+    } catch (e) {
+      // 上游若不接受图片输入，摘掉图片消息重试一次，并记住不要再发
+      const hasImg = convo.some((m) => m && m._img);
+      console.log('[vision] completion failed: ' + ((e && e.message) || e) + ' hasImg=' + hasImg);
+      if (hasImg) {
+        visionOk = false;
+        for (let i = convo.length - 1; i >= 0; i--) if (convo[i] && convo[i]._img) convo.splice(i, 1);
+        completion = await streamCompletion(agentMode ? withAgentRuntimeGuard(convo) : convo, env, callOpts);
+      } else {
+        throw e;
+      }
+    }
+    const { content, toolCalls, finishReason } = completion;
+    console.log(`[agent] round=${round} finish=${finishReason} tools=${toolCalls.length} text=${String(content || '').slice(0, 80).replace(/\n/g, ' ')}`);
+
+    if (!toolCalls.length) {
+      if (finishReason === 'length') emit({ delta: '\n\n_（这一轮输出撞到长度上限，正文没生成完整；点重新生成可以再来一次。）_' });
+      return;
+    }
+
+    convo.push({ role: 'assistant', content: content || null, tool_calls: toolCalls });
+
+    for (const call of toolCalls) {
+      if (signal.aborted) throw abortError(signal);
+      const parsed = normalizeToolCall(activeTools, call.function && call.function.name, call.function && call.function.arguments);
+      const name = parsed.name;
+      const args = parsed.args;
+
+      emit({ tool: name, args, callId: call.id });
+      if (onTool) onTool({ name, args, id: call.id });
+
+      // 预算闸门：撞过上限就彻底停手；接近上限就不许再拆步，逼模型合并成批量命令
+      if (budgetExhausted || toolExecCount >= MAX_TOOL_EXECS_PER_RUN) {
+        budgetExhausted = true;
+        const why = '工具未执行。不要再调用任何工具，也不要重试；立即用已有的工具结果写出汇报：已完成什么、卡在哪、下一步一条命令怎么写。';
+        convo.push({ role: 'tool', tool_call_id: call.id, content: why });
+        emit({ toolDone: name, callId: call.id, result: '（未执行）', status: 'error' });
+        if (onToolDone) onToolDone({ id: call.id, name, result: '（未执行）', status: 'error' });
+        continue;
+      }
+
+      let result = '';
+      let status = 'done';
+
+      if (parsed.error) {
+        result = `工具调用失败：${parsed.error}`;
+        status = 'error';
+      } else {
+        // 长“干等待”交给 Workflow：把等待点之前的完整对话和展示状态落库，
+        // 由 WaitWorkflow 计时，到点回调 /api/agent/resume 从下一条 LLM 回合继续。
+        const waitSec = name === 'wait' ? Number(args.seconds != null ? args.seconds : args.sec) : 0;
+        if (name === 'wait' && waitSec >= DURABLE_WAIT_MIN_SECONDS && onDurableWait) {
+          const text = `已等待 ${waitSec} 秒（由 Workflow 计时）。继续下一步，并自行确认效果。`;
+          convo.push({ role: 'tool', tool_call_id: call.id, content: text });
+          await onDurableWait(waitSec, convo, call);
+          emit({ toolDone: name, callId: call.id, result: text, status: 'done' });
+          if (onToolDone) onToolDone({ id: call.id, name, result: text, status: 'done' });
+          continue;
+        }
+
+        try {
+          toolExecCount++;
+          if (name === 'web_search') {
+            result = await searchDuckDuckGo(args.query, env);
+          } else if (agentMode) {
+            result = await executeInstaBoxTool(env, name, args, signal);
+          } else {
+            result = '未知工具';
+          }
+          if (typeof result !== 'string') {
+            try { result = JSON.stringify(result); } catch (e) { result = String(result); }
+          }
+        } catch (e) {
+          if (isAbortError(e) && signal.aborted) throw e;
+          const raw = (e && e.message) || String(e);
+          if (/subrequests?|too many (sub)?requests|quota|rate limit/i.test(raw)) {
+            budgetExhausted = true;
+            result = `工具执行失败（本次运行额度已到）：${clipToolError(raw, 300)}\n不要再调用任何工具；把剩余动作合并成 1 条批量 shell 命令写进汇报，或直接说明已完成到哪一步。`;
+          } else {
+            result = `工具执行失败：${clipToolError(raw)}${toolErrorHint(raw)}`;
+          }
+          status = 'error';
+        }
+      }
+
+      // 截图类结果：像素只走「上行喂模型 + 下行给客户端看一次」两条一次性通道。
+      // 不塞进 toolDone 文本，不进 convo 长期历史，更不落库——用完即弃。
+      const { text: resultText, images: shots } = splitInlineImages(result);
+      const shot = shots[0] || null;
+      if (shot) {
+        if (visionOk) {
+          convo.push({ role: 'tool', tool_call_id: call.id, content: resultText + '\n（截图已附在下一条消息）' });
+          shots.forEach((s, i) => {
+            const slot = shots.length > 1
+              ? (i === 0 ? '第 1/2 张：无标注纯图 —— 界面真实样子以它为准（标注会挡字、挡按钮）。' : '第 2/2 张：带编号/网格/洋红十字的标注图 —— 只用它取 click{id:N} 的编号和模型视图坐标。')
+              : '上一条工具返回的屏幕截图，请据此判断当前界面。';
+            convo.push({
+              role: 'user',
+              content: [
+                { type: 'text', text: `（系统自动附加）${slot}` },
+                { type: 'image_url', image_url: { url: `data:${s.mime};base64,${s.data}` } },
+              ],
+              _img: true,
+              _imgRound: round,
+            });
+          });
+        } else {
+          convo.push({ role: 'tool', tool_call_id: call.id, content: resultText });
+        }
+        // 客户端拿 base64 只是传输：前端立刻转成 Blob 显示，服务端不留副本
+        emit({
+          image: {
+            mime: shot.mime,
+            data: shot.data,
+            bytes: shot.bytes,
+            name,
+            width: shot.width,
+            height: shot.height,
+          },
+        });
+      } else {
+        convo.push({ role: 'tool', tool_call_id: call.id, content: result });
+      }
+      emit({ toolDone: name, ...(name === 'computer' ? { action: String(args.action || '') } : {}), callId: call.id, result: resultText, status });
+      if (onToolDone) onToolDone({ id: call.id, name, action: name === 'computer' ? String(args.action || '') : '', result: resultText, status });
+    }
+
+    // 预算用尽：给模型一次「不带工具」的收尾机会（不消耗工具请求）；连 AI 请求也失败时兜底文案
+    if (budgetExhausted) {
+      try {
+        convo.push({ role: 'system', content: '工具预算已用尽，禁止再调用任何工具。直接输出汇报：已完成什么（附路径/命令/界面证据）、卡在哪一步、用户下一步该怎么做。' });
+        await streamCompletion(agentMode ? withAgentRuntimeGuard(convo) : convo, env, {
+          tools: null,
+          onDelta: (d) => { emit({ delta: d }); if (onText) onText(d); },
+          onReasoning: (r) => { emit({ reasoning: r }); if (onReasoning) onReasoning(r); },
+          signal, model,
+          temperature: agentMode ? AGENT_TEMPERATURE : undefined,
+        });
+      } catch (e) {
+        if (isAbortError(e) && signal.aborted) throw e;
+        emit({ delta: '\n\n_（先停在这里，云端机器状态已保留，回复「继续」可以从当前进度接着做。）_' });
+      }
+      return;
+    }
+  }
+}
+
+/* ==================== 屏幕捕获（容器内 scrot + files/content 取回） ==================== */
+// InstaBox 没有截图 REST 路由（/desktop/screenshot 是 404），桌面只对外暴露 VNC(RFB) 流。
+// 所以像素只能从容器内部拿：scrot 抓图 → GET /files/content 读二进制。
+let shotSeq = 0;
+function nextShotPath() { shotSeq += 1; return `/tmp/.yao-shot-${Date.now()}-${shotSeq}.png`; }
+
+function screenDisplayPreamble() {
+  return [
+    'D=$(ls /tmp/.X11-unix 2>/dev/null | sed -n "s/^X//p" | head -1)',
+    'if [ -z "$D" ]; then echo NO_DISPLAY >&2; exit 3; fi',
+    'export DISPLAY=":$D"',
+  ].join('; ');
+}
+
+async function execOnBox(baseUrl, machineId, headers, cmd, signal) {
+  const res = await fetch(`${baseUrl}/machines/${machineId}/exec`, {
+    method: 'POST', headers, body: JSON.stringify({ cmd }), signal,
+  });
+  const text = await res.text();
+  let data = null;
+  try { data = JSON.parse(text); } catch (e) {}
+  if (!res.ok) throw new Error(`exec HTTP ${res.status}: ${clipToolError(text, 400)}`);
+  return data || { stdout: text, exitCode: 0 };
+}
+
+const SCREEN_VIEW_WIDTH = 1280;
+const GRID_PX = 128; // 截图网格间距（模型视图像素）
+// 最近一次截图：记录模型视图到整屏的映射，供 click/zoom 使用
+let lastSom = { ts: 0, items: [], screenW: 0, screenH: 0, viewW: 0, viewH: 0, scale: 1 };
+// 点击轨迹：用于打断“同一坐标反复点”的死循环
+let clickTrace = [];
+
+async function captureScreen(baseUrl, machineId, apiKey, headers, signal, opts = {}) {
+  const annotate = opts.annotate !== false;           // 默认开 SoM 标注（编号框）
+  const grid = opts.grid === 0 ? 0 : (opts.grid || 128); // 默认画 128px 坐标网格
+  const mark = opts.mark ? ` --mark ${opts.mark}` : '';
+  const shotPath = nextShotPath();
+  const outPath = shotPath.replace('.png', '-view.png');   // 标注图（编号 + 网格 + 十字）
+  const cleanPath = shotPath.replace('.png', '-clean.png'); // 纯图（无任何标注）
+  const jsonPath = shotPath.replace('.png', '-see.json');
+  const cmd = [
+    screenDisplayPreamble(),
+    'rm -f /tmp/.yao-shot-*.png /tmp/.yao-shot-*.json 2>/dev/null',
+    `scrot -o ${shotPath} >/dev/null 2>&1 || { echo SCROT_FAILED >&2; exit 4; }`,
+    `python3 /data/home/agent-tools/see.py --image ${shotPath} --out ${outPath} --width ${SCREEN_VIEW_WIDTH} --annotate ${annotate ? 1 : 0} --grid ${grid}${mark} > ${jsonPath} 2>/tmp/.yao-see-err.txt || { echo SEE_FAILED >&2; cat /tmp/.yao-see-err.txt >&2; exit 5; }`,
+    // 纯图：同尺寸缩放，不画任何框/网格/十字；失败就退回标注图当纯图
+    `python3 /data/home/agent-tools/see.py --image ${shotPath} --out ${cleanPath} --width ${SCREEN_VIEW_WIDTH} --annotate 0 --grid 0 >/dev/null 2>&1 || cp ${outPath} ${cleanPath} 2>/dev/null`,
+    // 前台窗口：type 之前必须核对的那一行
+    `echo "ACTIVE_WINDOW=$(xdotool getactivewindow getwindowname 2>/dev/null | head -1 | tr -d '\\n')"`,
+    `cat ${jsonPath}`,
+  ].join('; ');
+
+  let shot = await execOnBox(baseUrl, machineId, headers, cmd, signal);
+  if (shot.exitCode === 3) {
+    try {
+      await fetch(`${baseUrl}/machines/${machineId}/desktop`, {
+        method: 'POST', headers, body: JSON.stringify({ action: 'start' }), signal,
+      });
+    } catch (e) { if (isAbortError(e)) throw e; }
+    await new Promise((done) => setTimeout(done, 4000));
+    shot = await execOnBox(baseUrl, machineId, headers, cmd, signal);
+  }
+  if (shot.exitCode !== 0 && shot.exitCode !== undefined) {
+    const hint = shot.exitCode === 4
+      ? '容器内 scrot 不可用：这个模板没装桌面工具，先调 POST /v1/machines/{id}/desktop {action:"install"}（约 30 秒）。'
+      : (shot.exitCode === 5 ? '元素扫描脚本执行失败（见 stderr）。' : '');
+    throw new Error(`截屏失败（exit ${shot.exitCode}）：${String(shot.stderr || '').slice(0, 160)} ${hint}`.trim());
+  }
+
+  const jsonLine = String(shot.stdout || '').trim().split('\n').filter((l) => l.trim().startsWith('{')).pop();
+  let meta = null;
+  try { meta = JSON.parse(jsonLine); } catch (e) {}
+  if (!meta || !meta.view || !meta.view.w) throw new Error('截图元数据解析失败，请重试');
+  const activeMatch = String(shot.stdout || '').match(/^ACTIVE_WINDOW=(.*)$/m);
+  const activeWindow = activeMatch ? activeMatch[1].trim().slice(0, 80) : '';
+
+  const readBoxImage = async (path) => {
+    const r = await fetch(
+      `${baseUrl}/machines/${machineId}/files/content?path=${encodeURIComponent(path)}`,
+      { headers: { 'Authorization': `Bearer ${apiKey}` }, signal },
+    );
+    if (!r.ok) {
+      const t = await r.text().catch(() => '');
+      throw new Error(`截图文件读取失败 (HTTP ${r.status})：${t.slice(0, 160)}`);
+    }
+    const b = await r.arrayBuffer();
+    if (b.byteLength < 1024) throw new Error('截图文件异常（体积过小）');
+    if (b.byteLength > 6 * 1024 * 1024) throw new Error('截图文件过大（>6MB），请降低桌面分辨率');
+    const u8 = new Uint8Array(b);
+    let bin = '';
+    for (let i = 0; i < u8.length; i += 0x8000) {
+      bin += String.fromCharCode.apply(null, u8.subarray(i, i + 0x8000));
+    }
+    return { dataUrl: `data:image/png;base64,${btoa(bin)}`, bytes: b.byteLength };
+  };
+
+  const buf = await fetch(
+    `${baseUrl}/machines/${machineId}/files/content?path=${encodeURIComponent(outPath)}`,
+    { headers: { 'Authorization': `Bearer ${apiKey}` }, signal },
+  ).then((r) => {
+    if (!r.ok) throw new Error(`截图文件读取失败 (HTTP ${r.status})`);
+    return r.arrayBuffer();
+  });
+  if (buf.byteLength < 1024) throw new Error('截图文件异常（体积过小）');
+  if (buf.byteLength > 6 * 1024 * 1024) throw new Error('截图文件过大（>6MB），请降低桌面分辨率');
+
+  const bytes = new Uint8Array(buf);
+  let binary = '';
+  for (let i = 0; i < bytes.length; i += 0x8000) {
+    binary += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
+  }
+  let clean = null;
+  try { clean = await readBoxImage(cleanPath); } catch (e) { if (isAbortError(e)) throw e; }
+  const result = {
+    dataUrl: `data:image/png;base64,${btoa(binary)}`,
+    bytes: buf.byteLength,
+    cleanDataUrl: clean ? clean.dataUrl : '',
+    cleanBytes: clean ? clean.bytes : 0,
+    activeWindow,
+    screenW: meta.screen.w, screenH: meta.screen.h,
+    viewW: meta.view.w, viewH: meta.view.h,
+    scale: meta.scale,
+    items: Array.isArray(meta.items) ? meta.items : [],
+    annotated: annotate,
+  };
+  lastSom = {
+    ts: Date.now(), items: result.items,
+    screenW: result.screenW, screenH: result.screenH,
+    viewW: result.viewW, viewH: result.viewH, scale: result.scale,
+  };
+  return result;
+}
+
+function shotText(shot) {
+  const kb = Math.round(shot.bytes / 1024);
+  const mark = shot.annotated ? `，已标注 ${shot.items.length} 个可交互元素` : '';
+  const head = `[当前屏幕截图] 屏幕 ${shot.screenW}x${shot.screenH}，模型视图 ${shot.viewW}x${shot.viewH}（坐标 x∈[0,${shot.viewW}]、y∈[0,${shot.viewH}]，图上每 ${GRID_PX} 像素一条网格线）${mark}，${kb} KB`;
+  const focus = shot.activeWindow
+    ? `\n前台窗口：「${shot.activeWindow}」← type 之前必须核对这一行，打错窗口就是盲打`
+    : '\n前台窗口：（未取到，type 前先点目标窗口抢焦点）';
+  const list = (shot.annotated && Array.isArray(shot.items) && shot.items.length)
+    ? '\n编号元素（优先用 computer{action:"click", id:N} 精确点击，比报像素准）：\n' +
+      shot.items.slice(0, 24).map((e) => `#${e.id} ${e.role}${e.name ? '「' + String(e.name).slice(0, 24) + '」' : ''} @(${e.vx},${e.vy})`).join('\n')
+    : '\n（本次没扫到可点元素编号，只能用 x/y 像素或先 zoom 再点）';
+  return head + focus + list;
+}
+
+function shotWithImage(shot, prefix) {
+  const head = `${prefix ? prefix + '\n' : ''}${shotText(shot)}\n两张图：第一张 screen-clean 是无标注纯图（以它为准判断界面真实样子），第二张 screen-annotated 带编号/网格/十字（只用它取编号和坐标）。`;
+  const parts = [];
+  if (shot.cleanDataUrl) parts.push(`![screen-clean ${shot.viewW}x${shot.viewH}](${shot.cleanDataUrl})`);
+  parts.push(`![screen-annotated ${shot.viewW}x${shot.viewH}](${shot.dataUrl})`);
+  return `${head}\n\n${parts.join('\n')}`;
+}
+
+/* ==================== InstaBox 对接 ==================== */
+async function executeInstaBoxTool(env, name, args, signal) {
+  const apiKey = env.INSTABOX_API_KEY;
+  const headers = { 'Authorization': `Bearer ${apiKey}`, 'Content-Type': 'application/json' };
+  const baseUrl = 'https://api.instabox.sh/v1';
+
+  let machineId = env.INSTABOX_MACHINE_ID;
+  if (!machineId) {
+    try {
+      const listRes = await fetch(`${baseUrl}/machines`, { headers, signal });
+      if (listRes.ok) {
+        const listData = await listRes.json();
+        const machines = listData.data || listData.machines || listData;
+        if (Array.isArray(machines) && machines.length > 0) {
+          machineId = machines[0].id || machines[0].machine_id;
+        }
+      }
+    } catch (e) {
+      if (isAbortError(e)) throw e;
+      throw new Error(`获取机器列表失败：${e.message}`);
+    }
+  }
+  if (!machineId) throw new Error('未找到机器，请配置 INSTABOX_MACHINE_ID');
+
+  // 续租：与「提问即续租」共用同一套逻辑（5 分钟节流）；机器在冷却期时给出可读提示
+  try {
+    const lease = await ensureInstaboxLease(env, 'tool');
+    if (lease && lease.ok === false && /cooldown/i.test(String(lease.body || lease.reason || ''))) {
+      throw new Error('InstaBox 机器刚被挂起，正在 10 分钟冷却期，暂时无法执行工具；稍后会自动恢复。');
+    }
+  } catch (e) {
+    if (e && /冷却期/.test(String(e.message || ''))) throw e;
+    /* 其余续租失败不阻塞工具执行 */
+  }
+
+  // ---------- shell ----------
+  if (name === 'shell') {
+    const cmdValue = args.command || args.cmd || '';
+    if (!cmdValue) throw new Error('shell 命令为空');
+
+    // 用 timeout 在容器内硬杀，避免前端断开后命令继续跑
+    const cmdBytes = new TextEncoder().encode(cmdValue);
+    let cmdBin = '';
+    for (let i = 0; i < cmdBytes.length; i += 0x8000) cmdBin += String.fromCharCode.apply(null, cmdBytes.subarray(i, i + 0x8000));
+    const cmdB64 = btoa(cmdBin);
+    const cmdId = `${Date.now()}-${Math.floor(Math.random() * 1e6)}`;
+    const scriptPath = `/tmp/.yao-cmd-${cmdId}.sh`;
+    const wrapped = `printf '%s' '${cmdB64}' | base64 -d > ${scriptPath}; bash -lc "$(cat ${scriptPath})"; __yao_ec=$?; rm -f ${scriptPath}; exit $__yao_ec`;
+
+    let res;
+    try {
+      res = await fetch(`${baseUrl}/machines/${machineId}/exec`, {
+        method: 'POST',
+        // InstaBox 平台允许的最长单条命令是 10 分钟（timeoutSeconds max 600）；
+        // 更长的任务必须 nohup 放后台再轮询日志。
+        headers: { ...headers, 'X-Instabox-Exec-Keepalive': '1' },
+        body: JSON.stringify({ cmd: wrapped, timeoutSeconds: 600 }),
+        signal,
+      });
+    } catch (e) {
+      if (isAbortError(e)) throw e;
+      throw new Error(`网络请求失败（exec）：${e.message}`);
+    }
+
+    const rawText = await res.text();
+    let data;
+    try { data = JSON.parse(rawText); } catch (e) {
+      if (!res.ok) throw new Error(`Exec 失败 (HTTP ${res.status}): ${rawText.slice(0, 300)}`);
+      return rawText;
+    }
+
+    if (!res.ok) {
+      const errMsg = (data.error && data.error.message) || data.message || rawText.slice(0, 300);
+      throw new Error(`Exec 失败 (HTTP ${res.status}): ${errMsg}`);
+    }
+
+    if (data.exitCode !== 0 && data.exitCode !== undefined) {
+      const parts = [`[exit_code: ${data.exitCode}]`];
+      if (data.timedOut) parts.push('(命令被平台判定超时并终止)');
+      if (data.stderr) parts.push(`[stderr]\n${data.stderr}`);
+      if (data.stdout) parts.push(`[stdout]\n${data.stdout}`);
+      return parts.join('\n');
+    }
+
+    return data.stdout || data.stderr || '(命令执行成功，无输出)';
+  }
+
+  // ---------- wait：纯等待，不碰桌面 ----------
+  if (name === 'wait') {
+    const raw = Number(args.seconds != null ? args.seconds : args.sec);
+    const sec = Number.isFinite(raw) && raw > 0 ? raw : 1;
+    await new Promise((resolve, reject) => {
+      const timer = setTimeout(resolve, sec * 1000);
+      const onAbort = () => { clearTimeout(timer); reject(abortError()); };
+      if (signal.aborted) return onAbort();
+      signal.addEventListener('abort', onAbort, { once: true });
+    });
+    return `已等待 ${sec} 秒。继续下一步，并自行确认效果。`;
+  }
+
+  // ---------- take_screenshot ----------
+  if (name === 'take_screenshot') {
+    const shot = await captureScreen(baseUrl, machineId, apiKey, headers, signal);
+    return shotWithImage(shot, null);
+  }
+
+  // ---------- computer：桌面操作（xdotool） ----------
+  if (name === 'computer') {
+    const action = String(args.action || 'screenshot').toLowerCase();
+    const num = (v, d) => (Number.isFinite(Number(v)) ? Math.round(Number(v)) : d);
+    const pre = screenDisplayPreamble();
+
+    const ensureView = async () => {
+      if (!lastSom.viewW || !lastSom.screenW) {
+        await captureScreen(baseUrl, machineId, apiKey, headers, signal);
+      }
+      return lastSom;
+    };
+
+    // 死循环闸门：同一个点（10px 网格）最近点过 3 次就直接拒绝，逼模型换策略
+    if (action === 'click' || action === 'double_click') {
+      const key = args.id != null
+        ? `id:${Number(args.id)}`
+        : `xy:${Math.round((Number(args.x) || 0) / 10)}:${Math.round((Number(args.y) || 0) / 10)}`;
+      const now = Date.now();
+      clickTrace = clickTrace.filter((c) => now - c.ts < 180000);
+      const hits = clickTrace.filter((c) => c.key === key).length;
+      if (hits >= 2) {
+        return `拒绝执行：坐标 ${args.id != null ? '#id=' + args.id : `(${args.x},${args.y})`} 最近已经点过 ${hits} 次，界面没有按预期变化，再点大概率还是无效。\n` +
+          `必须换策略，三选一：\n` +
+          `1) 地址栏 / 搜索框 → 不要用鼠标点，直接 computer{action:"key", keys:"ctrl+l"} 再 type；\n` +
+          `2) 网页里的按钮 / 链接 → computer{action:"domclick", text:"按钮上的文字"}，让浏览器自己算元素中心；\n` +
+          `3) 看不清目标 → 先 computer{action:"zoom"} 放大，或用 see 确认当前到底是哪个窗口在前台。`;
+      }
+      clickTrace.push({ key, ts: now });
+      if (clickTrace.length > 40) clickTrace = clickTrace.slice(-20);
+    }
+
+    if (action === 'screenshot' || action === 'see') {
+      // 永远现截，绝不复用旧图：给模型看的必须是此刻的屏幕
+      const shot = await captureScreen(baseUrl, machineId, apiKey, headers, signal);
+      return shotWithImage(shot, action === 'see' ? '已获取当前桌面原图。' : null);
+    }
+
+
+
+    if (action === 'zoom') {
+      const view = await ensureView();
+      const vx = (v) => Math.round(Number(v) * view.screenW / view.viewW);
+      const vy = (v) => Math.round(Number(v) * view.screenH / view.viewH);
+      const x = vx(num(args.x, 0)), y = vy(num(args.y, 0));
+      const w = Math.min(view.screenW, Math.max(80, Math.round(num(args.w, 800) * view.screenW / view.viewW)));
+      const h = Math.min(view.screenH, Math.max(60, Math.round(num(args.h, 500) * view.screenH / view.viewH)));
+      const factor = Math.min(4, Math.max(1, Number(args.factor) || 2));
+      const cropPath = nextShotPath().replace('.png', '-crop.png');
+      const zoomPath = cropPath.replace('-crop.png', '-zoom.png');
+      const py = `python3 -c "from PIL import Image; im=Image.open('${cropPath}'); im.resize((int(im.width*${factor}), int(im.height*${factor})), Image.LANCZOS).save('${zoomPath}')"`;
+      const cmd = [
+        screenDisplayPreamble(),
+        'rm -f /tmp/.yao-shot-*.png 2>/dev/null',
+        `scrot -a ${x},${y},${w},${h} -o ${cropPath} >/dev/null 2>&1 || { echo CROP_FAILED >&2; exit 5; }`,
+        `${py} 2>/dev/null || cp ${cropPath} ${zoomPath}`,
+        `python3 -c "from PIL import Image;im=Image.open('${zoomPath}');print(im.width,im.height)" 2>/dev/null || echo 0 0`,
+      ].join('; ');
+      const out = await execOnBox(baseUrl, machineId, headers, cmd, signal);
+      if (out.exitCode !== 0 && out.exitCode !== undefined) {
+        throw new Error(`区域截图失败（exit ${out.exitCode}）：区域 (${x},${y}) ${w}x${h} 可能超出屏幕。${String(out.stderr || '').slice(0, 120)}`);
+      }
+      const sizes = String(out.stdout || '').trim().split('\n');
+      const outSize = (sizes[0] || '0 0').trim();
+      const fileRes = await fetch(
+        `${baseUrl}/machines/${machineId}/files/content?path=${encodeURIComponent(zoomPath)}`,
+        { headers: { 'Authorization': `Bearer ${apiKey}` }, signal },
+      );
+      if (!fileRes.ok) throw new Error(`放大截图读取失败 (HTTP ${fileRes.status})`);
+      const buf = await fileRes.arrayBuffer();
+      const bytes = new Uint8Array(buf);
+      let binary = '';
+      for (let i = 0; i < bytes.length; i += 0x8000) {
+        binary += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
+      }
+      const outDims = outSize.split(/\s+/).filter(Boolean).join('×');
+      return `[区域放大 ${factor}x] 从模型视图 (${num(args.x, 0)}, ${num(args.y, 0)}) 取的 ${num(args.w, 800)}×${num(args.h, 500)}，对应整屏 (${x}, ${y}) ${w}×${h}，输出 ${outDims || '未知'} 像素（${Math.round(buf.byteLength / 1024)} KB）。\n点击/拖拽坐标仍按模型视图 ${view.viewW}×${view.viewH} 算，不要用这张放大图的坐标。\n\n![zoom](data:image/png;base64,${btoa(binary)})`;
+    }
+
+    if (action === 'wait') {
+      const sec = Math.min(10, Math.max(0.2, Number(args.seconds) || 1));
+      await new Promise((done) => setTimeout(done, sec * 1000));
+      const shot = await captureScreen(baseUrl, machineId, apiKey, headers, signal);
+      return shotWithImage(shot, `已等待 ${sec} 秒。`);
+    }
+
+    // ---------- 网页内按 DOM 精确点击（CDP）----------
+    // 比像素靠谱得多：元素矩形由浏览器自己算，点的是元素中心，不受缩放影响。
+    if (action === 'domclick' || action === 'domfind' || action === 'domlist') {
+      const shq = (v) => "'" + String(v).replace(/'/g, "'\\''") + "'";
+      const parts = ['python3 /data/home/agent-tools/webclick.py'];
+      if (action === 'domlist') parts.push('--list');
+      if (args.selector) parts.push(`--selector ${shq(args.selector)}`);
+      else if (args.text) parts.push(`--text ${shq(args.text)}`);
+      else if (action !== 'domlist') return 'domclick/domfind 需要 text（元素文字）或 selector（CSS 选择器）。';
+      if (args.index !== undefined && args.index !== null) parts.push(`--index ${Math.max(0, Number(args.index) || 0)}`);
+      if (action === 'domfind') parts.push('--dry');
+      const out = await execOnBox(baseUrl, machineId, headers, `${pre}; ${parts.join(' ')}`, signal);
+      const parseInfo = (o) => {
+        const line = String(o.stdout || '').trim().split('\n').filter((l) => l.startsWith('{')).pop() || '';
+        try { return JSON.parse(line); } catch (e) { return null; }
+      };
+      let info = parseInfo(out);
+      // CDP 不可用有两种表现：脚本自己崩了（Connection refused，stdout 没有 JSON），
+      // 或者脚本正常返回 no_page。两种都先拉起一次浏览器再重试，不能把 traceback 直接甩给模型。
+      const errText = String(out.stderr || out.stdout || '');
+      const cdpDown = !info && /Connection refused|URLError|Errno 111|ECONNREFUSED/i.test(errText);
+      if (cdpDown || (info && !info.ok && String(info.error || '').indexOf('no_page') >= 0)) {
+        await execOnBox(baseUrl, machineId, headers, `${pre}; bash /data/home/agent-tools/browser.sh`, signal);
+        const out2 = await execOnBox(baseUrl, machineId, headers, `${pre}; ${parts.join(' ')}`, signal);
+        info = parseInfo(out2) || info;
+        if (!info) {
+          throw new Error(`DOM 定位失败（浏览器调试端口起不来，exit ${out2.exitCode}）：${String(out2.stderr || out2.stdout || '').slice(-900)}`);
+        }
+      }
+      if (!info) {
+        throw new Error(`DOM 定位失败（exit ${out.exitCode}）：${String(out.stderr || out.stdout || '').slice(-1500)}`);
+      }
+      if (!info.ok) {
+        const hint = info.error === 'not_found'
+          ? '没找到匹配文字的元素：换更短的文字、改用 selector，或先 see 看当前是不是这个页面。'
+          : (String(info.error || '').indexOf('no_page') >= 0
+            ? 'Chromium 没开调试端口或没有打开的页面：先 computer{action:"see"} 确认浏览器有网页，再试。'
+            : `错误：${info.error}`);
+        return `DOM 定位失败：${hint}\n（当前页面 ${info.url || '未知'}）`;
+      }
+      if (action === 'domlist') {
+        const items = (info.items || []).slice(0, 25).map((e, i) => `${i}. <${e.tag}> ${e.text || '(无文字)'} @(${e.x},${info.viewport ? info.viewport[0] : '?'}x${info.viewport ? info.viewport[1] : '?'})`).join('\n');
+        return `当前页面可点元素（${info.url}）：\n${items}\n\n用 computer{action:"domclick", text:"<文字>"} 点击。`;
+      }
+      if (action === 'domfind') {
+        return `已定位 <${info.tag}> 「${info.text}」 于视口 (${info.point[0]}, ${info.point[1]})，元素 ${info.size[0]}×${info.size[1]}，同文字元素共 ${info.count} 个（${info.url}）。要看效果就改用 domclick。`;
+      }
+      await new Promise((done) => setTimeout(done, 500));
+      const shot = await captureScreen(baseUrl, machineId, apiKey, headers, signal);
+      return shotWithImage(shot, `已按 DOM 精确点击 <${info.tag}> 「${info.text}」（基点 (${info.point[0]}, ${info.point[1]})，同文字 ${info.count} 个，取第 ${(args.index || 0)} 个）。`);
+    }
+
+    const view = await ensureView();
+    const vx = (v) => Math.round(Number(v) * view.screenW / view.viewW);
+    const vy = (v) => Math.round(Number(v) * view.screenH / view.viewH);
+
+    let cmd = '';
+    let done = '';
+    let markPoint = null;
+    // 编号优先：编号来自最近一次截图上的红色数字框（SoM 标注），直接取元素中心，
+    // 比让模型报像素准得多——等价于 Claude 的 set-of-mark 用法。
+    const pickById = (rawId) => {
+      const id = Number(rawId);
+      if (!Number.isFinite(id)) return null;
+      return (lastSom.items || []).find((e) => Number(e.id) === id) || null;
+    };
+
+    if (action === 'click' || action === 'double_click' || action === 'right_click' || action === 'move') {
+      let x, y, how;
+      if (args.id !== undefined && args.id !== null && args.id !== '') {
+        const it = pickById(args.id);
+        if (!it) throw new Error(`编号 ${args.id} 不在最近一次截图的元素清单里（截图可能已过期或被应用改版）。先 computer{action:"see"} 重新取图，再用新编号。`);
+        x = Math.round(it.x + it.w / 2);
+        y = Math.round(it.y + it.h / 2);
+        how = `编号 #${it.id} ${it.role}${it.name ? '「' + it.name + '」' : ''} 中心 → 屏幕 (${x}, ${y})`;
+      } else {
+        if (args.x === undefined || args.y === undefined) throw new Error('click/move 需要 id 或 x、y 坐标');
+        x = vx(args.x); y = vy(args.y);
+        how = `模型视图 (${num(args.x, 0)}, ${num(args.y, 0)}) → 屏幕 (${x}, ${y})`;
+      }
+      markPoint = `${x},${y}`;
+      cmd = `xdotool mousemove --sync ${x} ${y}`;
+      if (action === 'click') { cmd += '; xdotool click 1'; done = `左键单击 ${how}`; }
+      if (action === 'double_click') { cmd += '; xdotool click --repeat 2 --delay 80 1'; done = `双击 ${how}`; }
+      if (action === 'right_click') { cmd += '; xdotool click 3'; done = `右键单击 ${how}`; }
+      if (action === 'move') { done = `鼠标移动到 ${how}`; }
+    } else if (action === 'drag') {
+      if ([args.x, args.y, args.to_x, args.to_y].some((v) => v === undefined)) throw new Error('drag 需要 x/y/to_x/to_y');
+      const x1 = vx(args.x), y1 = vy(args.y), x2 = vx(args.to_x), y2 = vy(args.to_y);
+      cmd = `xdotool mousemove --sync ${x1} ${y1} mousedown 1; xdotool mousemove --sync ${x2} ${y2} mouseup 1`;
+      done = `拖拽 (${x1}, ${y1}) → (${x2}, ${y2})（整屏坐标）`;
+      markPoint = `${x2},${y2}`;
+    } else if (action === 'type') {
+      const text = String(args.text == null ? '' : args.text);
+      if (!text) throw new Error('type 需要 text');
+      const bytes = new TextEncoder().encode(text);
+      let bin = '';
+      for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
+      const b64 = btoa(bin);
+      cmd = `printf '%s' '${b64}' | base64 -d > /tmp/.yao-type.txt; xdotool type --clearmodifiers --delay 20 --file /tmp/.yao-type.txt; rm -f /tmp/.yao-type.txt; echo "TYPED_INTO=$(xdotool getactivewindow getwindowname 2>/dev/null | head -1 | tr -d '\\n')"`;
+      done = `已输入 ${text.length} 个字符`;
+    } else if (action === 'key') {
+      const keys = String(args.keys || '').trim();
+      if (!/^[A-Za-z0-9+_\- ]{1,40}$/.test(keys)) throw new Error(`按键组合不合法：${keys.slice(0, 40)}（只允许字母数字和 + - _ 空格）`);
+      cmd = `xdotool key --clearmodifiers ${keys}`;
+      done = `按键 ${keys}`;
+    } else if (action === 'scroll') {
+      const dir = args.direction || 'down';
+      const btn = { up: 4, down: 5, left: 6, right: 7 }[dir];
+      if (!btn) throw new Error('scroll direction 只能是 up/down/left/right');
+      const n = Math.min(30, Math.max(1, num(args.amount, 3)));
+      if (args.x !== undefined && args.y !== undefined) cmd = `xdotool mousemove --sync ${vx(args.x)} ${vy(args.y)}; `;
+      cmd += `xdotool click --repeat ${n} --delay 60 ${btn}`;
+      done = `向${dir}滚动 ${n} 次`;
+    } else {
+      throw new Error(`未知 action：${action}`);
+    }
+
+    const out = await execOnBox(baseUrl, machineId, headers, `${pre}; ${cmd}`, signal);
+    if (out.exitCode !== 0 && out.exitCode !== undefined) {
+      throw new Error(`桌面操作失败（exit ${out.exitCode}）：${String(out.stderr || '').slice(0, 160)}`);
+    }
+    await new Promise((done) => setTimeout(done, 300));
+    const shot = await captureScreen(baseUrl, machineId, apiKey, headers, signal, markPoint ? { mark: markPoint } : {});
+    const typedInto = (String(out.stdout || '').match(/^TYPED_INTO=(.*)$/m) || [])[1];
+    const typeNote = action === 'type'
+      ? `（当前前台窗口：${(typedInto || '').trim() || '未知'}）—— 这不是你要输入的窗口就说明字打错地方了，切回焦点重打`
+      : '';
+    const note = markPoint ? '洋红十字标出的是本次点击落点，先看十字压在目标上再继续。' : '';
+    return shotWithImage(shot, `${done}。${typeNote}${note}`);
+  }
+
+  // ---------- read_file ----------
+  if (name === 'read_file') {
+    let res;
+    try {
+      res = await fetch(`${baseUrl}/machines/${machineId}/files?path=${encodeURIComponent(args.path)}`, {
+        method: 'GET',
+        headers: { 'Authorization': `Bearer ${apiKey}` },
+        signal,
+      });
+    } catch (e) {
+      if (isAbortError(e)) throw e;
+      throw new Error(`网络请求失败（读取文件）：${e.message}`);
+    }
+    if (!res.ok) {
+      const t = await res.text();
+      throw new Error(t || `HTTP ${res.status}`);
+    }
+    return await res.text();
+  }
+
+  // ---------- write_file ----------
+  if (name === 'write_file') {
+    let res;
+    try {
+      res = await fetch(`${baseUrl}/machines/${machineId}/files`, {
+        method: 'POST',
+        headers: { 'Authorization': `Bearer ${apiKey}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ path: args.path, content: args.content }),
+        signal,
+      });
+    } catch (e) {
+      if (isAbortError(e)) throw e;
+      throw new Error(`网络请求失败（写入文件）：${e.message}`);
+    }
+    if (!res.ok) {
+      const t = await res.text();
+      throw new Error(t || `HTTP ${res.status}`);
+    }
+    return '文件写入成功';
+  }
+
+  throw new Error('未知工具：' + name);
+}
+
+/* ==================== 搜索（Firecrawl keyless + 免费源兜底） ==================== */
+const SEARCH_MAX = 6;
+const SEARCH_SNIPPET = 160;
+const SEARCH_BLOCKED = [
+  'iconfont.cn', 'bing.com', 'sogou.com', 'baidu.com/link', 'apiclick.aspx',
+  'b2b168.com', '11467.com', 'hc360.com', '51sole.com', 'gongchang.com',
+];
+
+function wsClean(v) {
+  return String(v || '')
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/&nbsp;/g, ' ')
+    .replace(/&amp;/g, '&')
+    .replace(/&quot;/g, '"')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function wsClip(v, n) {
+  const t = wsClean(v);
+  return t.length <= n ? t : t.slice(0, n).replace(/[，,。.;；]$/, '') + '…';
+}
+
+function wsHost(u) {
+  try { return new URL(u).hostname.toLowerCase().replace(/^www\./, ''); } catch (e) { return ''; }
+}
+
+const WS_STOP = new Set(['the', 'and', 'for', 'with', 'how', 'what', 'use', 'using', 'get', 'set', 'are', 'was', 'not', 'you', 'can', 'all', 'from', 'this', 'that', 'site']);
+
+function wsTokens(query) {
+  const q = String(query).replace(/site:[^\s]+/gi, ' ').toLowerCase();
+  return (q.match(/[a-z][a-z0-9+#.-]{2,}/g) || []).filter((w) => !WS_STOP.has(w));
+}
+
+function wsPick(items, query, limit) {
+  const seenUrl = new Set();
+  const seenTitle = new Set();
+  const rows = [];
+  const latin = wsTokens(query);
+  for (const it of items) {
+    const url = (it && it.url) || '';
+    const host = wsHost(url);
+    if (!url || !host) continue;
+    if (SEARCH_BLOCKED.some((b) => host.includes(b))) continue;
+    // 相关性闸门：仅当查询含英文技术词时启用，标题/摘要/URL 至少命中一个词
+    if (latin.length) {
+      const hay = ((it.title || '') + ' ' + (it.snippet || '') + ' ' + url).toLowerCase();
+      if (!latin.some((w) => hay.includes(w))) continue;
+    }
+    const title = wsClip(it.title || '', 90);
+    if (!title) continue;
+    const tkey = title.toLowerCase().replace(/[^\u4e00-\u9fffa-z0-9]/g, '').slice(0, 14);
+    if (tkey.length >= 6 && seenTitle.has(tkey)) continue;
+    const ukey = host + url.replace(/https?:\/\/[^/]+/, '').replace(/\/+$/, '');
+    if (seenUrl.has(ukey)) continue;
+    seenUrl.add(ukey);
+    seenTitle.add(tkey);
+    rows.push({ title, url, snippet: wsClip(it.snippet || '', SEARCH_SNIPPET) });
+    if (rows.length >= limit) break;
+  }
+  return rows;
+}
+
+async function fetchJsonSafe(url, opts, ms) {
+  const res = await fetch(url, { ...opts, signal: AbortSignal.timeout(ms) });
+  return res;
+}
+
+/** AnySearch：有 key 走 key，401/403/429 自动去掉 Authorization 降级为匿名额度 */
+async function wsAnySearch(query, env) {
+  const key = String((env && (env.ANYSEARCH_KEY || env.ANYSEARCH_API_KEY)) || '').trim();
+  const body = {
+    query,
+    max_results: SEARCH_MAX,
+    language: /[\u4e00-\u9fff]/.test(query) ? 'zh-CN' : 'en-US',
+    format: 'json',
+  };
+
+  async function call(withKey) {
+    const headers = { 'Content-Type': 'application/json', Accept: 'application/json' };
+    if (withKey) headers.Authorization = 'Bearer ' + key;
+    const res = await fetchJsonSafe('https://api.anysearch.com/v1/search', {
+      method: 'POST', headers, body: JSON.stringify(body),
+    }, 15000);
+    let j = null;
+    try { j = await res.json(); } catch (e) {}
+    return { status: res.status, j };
+  }
+
+  let r = { status: 0, j: null };
+  try {
+    r = await call(!!key);
+  } catch (e) {
+    return { ok: false, reason: 'network: ' + ((e && e.message) || e), rows: [], keyed: !!key };
+  }
+
+  let usedKey = !!key;
+  if (key && [401, 403, 429, 402].includes(r.status)) {
+    // 官方明确：带 Authorization 但 key 无效不会降级，必须自己重试匿名
+    try { r = await call(false); usedKey = false; } catch (e) {
+      return { ok: false, reason: 'network: ' + ((e && e.message) || e), rows: [], keyed: !!key };
+    }
+  }
+
+  if (r.status === 429) return { ok: false, reason: 'rate_limit', rows: [], keyed: usedKey };
+  if (!r.status || r.status >= 400) return { ok: false, reason: 'http ' + r.status, rows: [], keyed: usedKey };
+  const d = r.j && r.j.data;
+  const list = (d && d.results) || [];
+  const rows = wsPick(list.map((x) => ({ url: x.url, title: x.title, snippet: x.snippet })), query, SEARCH_MAX);
+  return { ok: rows.length > 0, reason: rows.length ? '' : 'empty', rows, keyed: usedKey, ms: d && d.metadata && d.metadata.search_time_ms };
+}
+
+/** Firecrawl keyless（无需 API key，按 IP 每日限额，超额返回 429） */
+async function wsFirecrawl(query) {
+  let res;
+  try {
+    res = await fetchJsonSafe('https://api.firecrawl.dev/v2/search', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+      body: JSON.stringify({ query, limit: SEARCH_MAX, sources: ['web'] }),
+    }, 12000);
+  } catch (e) {
+    return { ok: false, reason: 'network: ' + ((e && e.message) || e), rows: [] };
+  }
+  if (res.status === 429) return { ok: false, reason: 'rate_limit', rows: [] };
+  if (!res.ok) return { ok: false, reason: 'http ' + res.status, rows: [] };
+  const j = await res.json().catch(() => null);
+  const web = (j && j.data && j.data.web) || [];
+  const rows = wsPick(web.map((x) => ({ url: x.url, title: x.title, snippet: x.description })), query, SEARCH_MAX);
+  return { ok: rows.length > 0, reason: rows.length ? '' : 'empty', rows };
+}
+
+/** Bing 新闻 RSS：时事/政策/产品动态，实测能出真实中文结果 */
+async function wsBingNews(query) {
+  let res;
+  try {
+    res = await fetchJsonSafe('https://www.bing.com/news/search?q=' + encodeURIComponent(query) + '&format=RSS', {
+      headers: { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/143.0.0.0 Safari/537.36' },
+    }, 4000);
+  } catch (e) { return []; }
+  if (!res.ok) return [];
+  const text = await res.text();
+  const items = [];
+  for (const m of text.matchAll(/<item>([\s\S]*?)<\/item>/g)) {
+    const body = m[1];
+    const title = (body.match(/<title>([\s\S]*?)<\/title>/) || [])[1] || '';
+    let link = (body.match(/<link>([\s\S]*?)<\/link>/) || [])[1] || '';
+    const desc = (body.match(/<description>([\s\S]*?)<\/description>/) || [])[1] || '';
+    link = link.replace(/&amp;/g, '&').trim();
+    try {
+      const u = new URL(link);
+      const inner = u.searchParams.get('url');
+      if (inner && /^https?:\/\//i.test(inner)) link = inner;
+    } catch (e) {}
+    items.push({ url: link, title: wsClean(title), snippet: desc });
+  }
+  return wsPick(items, query, SEARCH_MAX);
+}
+
+/** 维基百科 REST（实体/概念） */
+async function wsWiki(query, lang) {
+  const host = lang === 'zh' ? 'zh.wikipedia.org' : 'en.wikipedia.org';
+  let res;
+  try {
+    res = await fetchJsonSafe(`https://${host}/w/rest.php/v1/search/page?q=${encodeURIComponent(query)}&limit=4`, {
+      headers: { 'User-Agent': 'yaonet-search/1.0' },
+    }, 3500);
+  } catch (e) { return []; }
+  if (!res.ok) return [];
+  const j = await res.json().catch(() => null);
+  const pages = (j && j.pages) || [];
+  return wsPick(pages.map((p) => ({
+    url: `https://${host}/wiki/${encodeURIComponent(p.key || p.title)}`,
+    title: p.title,
+    snippet: p.description || p.excerpt || '',
+  })), query, 3);
+}
+
+/** MDN 官方文档（代码类查询） */
+async function wsMdn(query) {
+  const lang = /[\u4e00-\u9fff]/.test(query) ? 'zh-CN' : 'en-US';
+  let res;
+  try {
+    res = await fetchJsonSafe(`https://developer.mozilla.org/api/v1/search?q=${encodeURIComponent(query)}&locale=${lang}`, {
+      headers: { 'User-Agent': 'yaonet-search/1.0' },
+    }, 3500);
+  } catch (e) { return []; }
+  if (!res.ok) return [];
+  const j = await res.json().catch(() => null);
+  const docs = (j && j.documents) || [];
+  return wsPick(docs.map((d) => ({
+    url: 'https://developer.mozilla.org' + (d.mdn_url || ''),
+    title: d.title,
+    snippet: d.summary || '',
+  })), query, 3);
+}
+
+async function searchDuckDuckGo(query, env) {
+  if (!query || !String(query).trim()) return '搜索关键词为空。';
+  query = String(query).trim();
+  const t0 = Date.now();
+
+  const [anyr, fcr] = await Promise.all([
+    wsAnySearch(query, env).catch((e) => ({ ok: false, reason: 'error', rows: [] })),
+    wsFirecrawl(query).catch((e) => ({ ok: false, reason: 'error', rows: [] })),
+  ]);
+  let rows = wsPick([].concat(anyr.rows || [], fcr.rows || []), query, SEARCH_MAX);
+  const srcParts = [];
+  if (anyr.rows && anyr.rows.length) srcParts.push('AnySearch' + (anyr.keyed ? '(key)' : '(匿名)'));
+  if (fcr.rows && fcr.rows.length) srcParts.push('Firecrawl(keyless)');
+  let source = srcParts.join(' + ');
+
+  if (!rows.length) {
+    const codey = /(api|sdk|bug|error|code|js|javascript|typescript|python|react|vue|node|docker|git|sql|worker|http|server|linux|php|rust|golang|deploy|install|npm|css|html|database|redis|k8s|compose|function|array|use[a-z]+)/i.test(query);
+    const parts = await Promise.all([
+      wsBingNews(query).catch(() => []),
+      wsWiki(query, 'zh').catch(() => []),
+      /[a-z]{2,}/.test(query.toLowerCase()) ? wsWiki(query, 'en').catch(() => []) : Promise.resolve([]),
+      codey ? wsMdn(query).catch(() => []) : Promise.resolve([]),
+    ]);
+    rows = wsPick(parts.flat(), query, SEARCH_MAX);
+    source = rows.length ? 'BingNews/Wikipedia/MDN' : 'none';
+  }
+
+  if (!rows.length) {
+    return `没有检索到「${query}」的可靠结果（搜索源返回空或限流）。请如实告知用户没查到，不要编造或凭记忆断言实时信息。`;
+  }
+
+  const head = `搜索「${query}」共 ${rows.length} 条（源: ${source}，${Math.round((Date.now() - t0) / 100) / 10}s）：`;
+  const body = rows.map((r, i) => {
+    const lines = [`${i + 1}. ${r.title}`, `   ${r.url}`];
+    if (r.snippet) lines.push(`   ${r.snippet}`);
+    return lines.join('\n');
+  }).join('\n');
+  return head + '\n' + body + '\n引用时请附上对应链接；摘要不足以回答时不要猜测细节。';
+}
+
+/* ==================== AI 流式通信（保持不变） ==================== */
+async function streamCompletion(messages, env, { tools, onDelta, onReasoning, signal, model, temperature } = {}) {
+  if (!env.AI_BASE_URL || !env.AI_API_KEY) throw new Error('AI 配置缺失');
+  // 输出上限不再卡在 8K：推理模型会把额度烧在思考上，正文就成空的了。
+  // 默认给到 65535，上游若嫌大（400 里会提 max_tokens/too large），自动对半退让，不影响正常请求。
+  let maxTokens = Math.max(1024, Number(env.MAX_OUTPUT_TOKENS) || 65535);
+
+  const safeMessages = messages.map((m) => {
+    if (!m || !m._img) return m;
+    const { _img, ...rest } = m;
+    return rest;
+  });
+  const body = { model: model || env.AI_MODEL, messages: safeMessages, stream: true, max_tokens: maxTokens };
+  const temp = temperature == null ? undefined : Number(temperature);
+  if (Number.isFinite(temp)) body.temperature = temp;
+  if (tools) { body.tools = tools; body.tool_choice = 'auto'; }
+  const base = String(env.AI_BASE_URL).replace(/\/+$/, '');
+
+  let res = null;
+  let lastErr = '';
+  for (let attempt = 0; attempt < 3; attempt++) {
+    body.max_tokens = maxTokens;
+    try {
+      res = await fetch(base + '/chat/completions', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + env.AI_API_KEY },
+        body: JSON.stringify(body),
+        signal,
+      });
+    } catch (e) {
+      if (isAbortError(e)) throw e;
+      throw new Error(`AI 接口网络错误：${e.message}`);
+    }
+    if (res.ok) break;
+    lastErr = await res.text();
+    // 只对“上限太大”这一种情况退让，别把真正的参数错也重试掉
+    if (maxTokens > 8192 && /max_tokens|max output|too large|context length|exceed/i.test(lastErr)) {
+      maxTokens = Math.floor(maxTokens / 2);
+      res = null;
+      continue;
+    }
+    throw new Error(lastErr || 'AI 接口报错');
+  }
+  if (!res || !res.ok) throw new Error(lastErr || 'AI 接口报错');
+
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = '', content = '', finishReason = '';
+  const toolCalls = [];
+
+  function handleLine(line) {
+    if (!line.startsWith('data:')) return;
+    const p = line.slice(5).trim();
+    if (!p || p === '[DONE]') return;
+    let chunk;
+    try { chunk = JSON.parse(p); } catch (e) { return; }
+    const choice = chunk.choices && chunk.choices[0];
+    if (!choice) return;
+    const delta = choice.delta || {};
+
+    if (typeof delta.reasoning_content === 'string' && delta.reasoning_content) onReasoning && onReasoning(delta.reasoning_content);
+    if (typeof delta.content === 'string' && delta.content) { content += delta.content; onDelta && onDelta(delta.content); }
+
+    if (Array.isArray(delta.tool_calls)) {
+      for (const tc of delta.tool_calls) {
+        const i = tc.index != null ? tc.index : toolCalls.length;
+        if (!toolCalls[i]) toolCalls[i] = { id: '', type: 'function', function: { name: '', arguments: '' } };
+        if (tc.id) toolCalls[i].id = tc.id;
+        if (tc.function?.name) toolCalls[i].function.name += tc.function.name;
+        if (tc.function?.arguments) toolCalls[i].function.arguments += tc.function.arguments;
+      }
+    }
+    if (choice.finish_reason) finishReason = choice.finish_reason;
+  }
+
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    buffer += decoder.decode(value, { stream: true });
+    let nl;
+    while ((nl = buffer.indexOf('\n')) >= 0) {
+      handleLine(buffer.slice(0, nl).replace(/\r$/, ''));
+      buffer = buffer.slice(nl + 1);
+    }
+  }
+  if (buffer.trim()) handleLine(buffer);
+  return { content, toolCalls: toolCalls.filter(Boolean), finishReason };
+}
+
+// ==================== 基础与数据库（保持不变） ====================
+/* ==================== 图片只带一次 ==================== */
+// 客户端每轮都会把整段历史（含 base64 图）发上来：只保留最后一条 user 消息里的图，
+// 更早的图替换成一行占位文字，避免同一张图在每轮请求里重复上传、重复计费。
+function trimHistoryImages(msgs) {
+  let lastUserIdx = -1;
+  for (let i = msgs.length - 1; i >= 0; i--) {
+    if (msgs[i] && msgs[i].role === 'user') { lastUserIdx = i; break; }
+  }
+  return msgs.map((m, i) => {
+    if (!m || !Array.isArray(m.content)) return m;
+    const imgs = m.content.filter((part) => part && part.type === 'image_url');
+    if (!imgs.length || i === lastUserIdx) return m;
+    const rest = m.content.filter((part) => part && part.type !== 'image_url');
+    rest.push({ type: 'text', text: `[此前上传的 ${imgs.length} 张图片已省略，需要时请让用户重新发送]` });
+    return { ...m, content: rest };
+  });
+}
+
+// 工具截图同样只喂一轮：round R 的请求只带 round R-1 产生的图，更早的降级成文字
+function pruneOldImages(convo, keepRound) {
+  let dropped = 0;
+  for (const m of convo) {
+    if (!m || !m._img) continue;
+    if (m._imgRound === keepRound) continue;
+    const n = Array.isArray(m.content) ? m.content.filter((x) => x && x.type === 'image_url').length : 1;
+    m.content = [{ type: 'text', text: `[此前 ${n} 张屏幕截图已省略，如需再次查看请重新截图]` }];
+    delete m._img;
+    delete m._imgRound;
+    dropped += 1;
+  }
+  return dropped;
+}
+
+function normalizeMessages(raw) { return raw.filter(m => ['user', 'assistant', 'tool', 'system'].includes(m.role)); }
+function extractText(c) { return typeof c === 'string' ? c : c.filter(p => p.type === 'text').map(p => p.text).join('\n'); }
+function extractImages(c) { return Array.isArray(c) ? c.filter(p => p.type === 'image_url').map(p => p.image_url.url) : []; }
+
+// 把工具结果里的内联 data URL 摘出来：文本留给对话/数据库，像素单独一次性下发
+// 一张截图现在会带两张图：纯图 + 标注图。这里全部抽出来，按原顺序喂给模型。
+// 工具报错回传给模型时的裁剪：Python/curl 的 stderr 开头全是栈帧，真正有用的是最后一两行
+// （异常类型 + 原因）。按“首行 + 末几行”截，别把最有信息量的那行切掉。
+function clipToolError(raw, max = 800) {
+  const s = String(raw || '').replace(/\r/g, '').trim();
+  if (!s) return '(无错误输出)';
+  if (s.length <= max) return s;
+  const lines = s.split('\n').map((l) => l.replace(/\s+$/, '')).filter((l) => l.trim());
+  if (lines.length <= 6) return s.slice(0, max) + '…';
+  const head = lines.slice(0, 2);
+  const tail = lines.slice(-4);
+  const skipped = lines.length - head.length - tail.length;
+  let out = `${head.join('\n')}\n…（略去中间 ${skipped} 行栈帧）…\n${tail.join('\n')}`;
+  if (out.length > max) out = out.slice(0, max) + '…';
+  return out;
+}
+
+// 只在错误类型能确定时给一句有信息量的诊断，不再套通用分派模板
+function toolErrorHint(raw) {
+  const s = String(raw || '');
+  if (/URLError|Connection refused|Errno 111|ECONNREFUSED/i.test(s)) return '（连不上本机服务：CDP 端口或代理进程没起，先 shell 看进程和端口）';
+  if (/Errno 113|No route to host|Network is unreachable/i.test(s)) return '（网络不可达，先 shell 查路由和出网）';
+  if (/FileNotFoundError|No such file or directory/i.test(s)) return '（脚本或路径不存在，先 shell 确认实际路径）';
+  if (/Timeout|timed out/i.test(s)) return '（超时，先 wait 1~2 秒再试一次）';
+  return '';
+}
+
+function splitInlineImages(result) {
+  if (typeof result !== 'string') return { text: result, images: [] };
+  const re = /!\[([^\]]*?)\s*(\d{2,5})x(\d{2,5})\]\(data:(image\/[a-z0-9.+-]+);base64,([A-Za-z0-9+/=]+)\)/gi;
+  const images = [];
+  let m;
+  while ((m = re.exec(result))) {
+    const b64 = m[5];
+    images.push({
+      label: m[1] || '',
+      mime: m[4],
+      data: b64,
+      bytes: Math.floor((b64.length * 3) / 4),
+      width: Number(m[2]) || 0,
+      height: Number(m[3]) || 0,
+    });
+  }
+  // 兜底：没有标准 markdown 图片但正文里夹着裸 data URL
+  if (!images.length) {
+    const bare = result.match(/data:(image\/[a-z0-9.+-]+);base64,([A-Za-z0-9+/=]+)/i);
+    if (!bare) return { text: result, images: [] };
+    images.push({ label: '', mime: bare[1], data: bare[2], bytes: Math.floor((bare[2].length * 3) / 4), width: 0, height: 0 });
+  }
+  const text = result
+    .replace(/!\[[^\]]*\]\(data:[^)\n]*\)/g, '')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+  return { text, images };
+}
+
+function splitInlineImage(result) {
+  const { text, images } = splitInlineImages(result);
+  return { text, image: images[0] || null, images };
+}
+async function withAuth(req, env, handler) { const a = await verifyAuth(req, env); if (!a) return json({ error: 'Unauthorized' }, 401, req, env); return handler(req, env, a); }
+function json(obj, status, req, env) { return new Response(JSON.stringify(obj), { status, headers: { ...corsHeaders(), 'Content-Type': 'application/json', 'Cache-Control': 'no-store' } }); }
+function corsHeaders() { return { 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Methods': 'GET, POST, OPTIONS, DELETE', 'Access-Control-Allow-Headers': 'Content-Type, Authorization' }; }
+function sseHeaders() { return { ...corsHeaders(), 'Content-Type': 'text/event-stream; charset=utf-8', 'Connection': 'keep-alive' }; }
+function abortError() { const e = new Error('Abort'); e.name = 'AbortError'; return e; }
+function isAbortError(e) { return e && e.name === 'AbortError'; }
+
+// ★ 现在会校验 exp；支持 Authorization 头或 ?token=（供 audio/流式场景使用）
+async function verifyAuth(request, env) {
+  let raw = '';
+  const header = request.headers.get('authorization') || '';
+  if (header.startsWith('Bearer ')) raw = header.slice(7).trim();
+  if (!raw) {
+    try {
+      const u = new URL(request.url);
+      raw = (u.searchParams.get('token') || '').trim();
+    } catch (e) {}
+  }
+  if (!raw) return null;
+  const parts = raw.split('.');
+  if (parts.length !== 2) return null;
+  const [body, sig] = parts;
+  if (!timingSafeEqual(sig, await hmacSign(env.AUTH_SECRET || 'fallback-key', body))) return null;
+  try {
+    const payload = JSON.parse(atob(body));
+    if (!payload || typeof payload.exp !== 'number' || payload.exp < Date.now()) return null;
+    return payload;
+  } catch (e) { return null; }
+}
+async function signToken(payload, env, ttlMs) {
+  const ttl = typeof ttlMs === 'number' ? ttlMs : TOKEN_TTL_MS;
+  const data = { ...payload, exp: Date.now() + ttl };
+  const body = btoa(JSON.stringify(data));
+  return body + '.' + await hmacSign(env.AUTH_SECRET || 'fallback-key', body);
+}
+async function hmacSign(secret, data) {
+  const key = await crypto.subtle.importKey('raw', new TextEncoder().encode(secret), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+  const sig = await crypto.subtle.sign('HMAC', key, new TextEncoder().encode(data));
+  return btoa(String.fromCharCode(...new Uint8Array(sig)));
+}
+function timingSafeEqual(a, b) { return a === b; }
+function textBytes(s) { return new TextEncoder().encode(s || '').length; }
+
+async function handleLogin(request, env) {
+  let body;
+  try { body = await request.json(); } catch (e) { return json({ error: 'Invalid JSON' }, 400, request, env); }
+  const username = String((body && body.username) || '').trim();
+  const password = String((body && body.password) || '');
+  const hmacKey = env.AUTH_SECRET || 'fallback-key';
+  const userOk = timingSafeEqual(await hmacSign(hmacKey, username), await hmacSign(hmacKey, env.LOGIN_USERNAME));
+  const passOk = timingSafeEqual(await hmacSign(hmacKey, password), await hmacSign(hmacKey, env.LOGIN_PASSWORD));
+  if (!userOk || !passOk) return json({ error: '用户名或密码错误' }, 401, request, env);
+  const token = await signToken({ username: env.LOGIN_USERNAME }, env);
+  return json({ token, username: env.LOGIN_USERNAME }, 200, request, env);
+}
+function handleMe(request, env, auth) { return json({ username: auth.username }, 200, request, env); }
+
+// 调试用：用固定口令直接拉起一次 Agent 运行（不需要登录密码），用于验证续跑等机制。
+async function handleDiagAgent(request, env) {
+  const token = request.headers.get('x-diag-token') || '';
+  if (!env.DIAG_TOKEN || token !== env.DIAG_TOKEN) return json({ error: 'forbidden' }, 403, request, env);
+  let body = {};
+  try { body = await request.json(); } catch (e) {}
+  const prompt = String((body && body.prompt) || '').trim();
+  if (!prompt) return json({ error: 'prompt required' }, 400, request, env);
+  if (!env.AGENT_WORKFLOW) return json({ error: 'workflow missing' }, 503, request, env);
+  const sessionId = String((body && body.session_id) || '') || ('s_diag_' + crypto.randomUUID().slice(0, 8));
+  const now = Date.now();
+  await env.DB.prepare('INSERT OR IGNORE INTO sessions (id, title, created_at, updated_at) VALUES (?, ?, ?, ?)')
+    .bind(sessionId, prompt.slice(0, 30), now, now).run();
+  await insertMessage(env, sessionId, 'user', prompt, null);
+  const messages = [{ role: 'system', content: AGENT_SYSTEM_PROMPT + '\n\n' + buildToolCatalog([...AGENT_TOOLS, ...SEARCH_TOOLS]) }, { role: 'user', content: prompt }];
+  const runId = crypto.randomUUID();
+  await createWorkflowRun(env, runId, sessionId, {
+    v: 1, runId, sessionId, model: env.AI_MODEL, searchEnabled: false, agentMode: true,
+    messages, acc: '', rAcc: '', tCalls: [], timeline: [],
+  });
+  await env.AGENT_WORKFLOW.create({ params: { runId } });
+  return json({ runId, sessionId }, 200, request, env);
+}
+
+// 调试用：读某个会话最后一条助手回复（验证任务是否真做完）。
+async function handleDiagPrompt(request, env) {
+  const token = request.headers.get('x-diag-token') || '';
+  if (!env.DIAG_TOKEN || token !== env.DIAG_TOKEN) return json({ error: 'forbidden' }, 403, request, env);
+  const tags = (AGENT_SYSTEM_PROMPT.match(/【[^】]{2,20}】/g) || []).slice(0, 10);
+  return json({
+    len: AGENT_SYSTEM_PROMPT.length,
+    guard_len: AGENT_RUNTIME_GUARD_START.length,
+    head: AGENT_SYSTEM_PROMPT.slice(0, 60),
+    tags,
+    routes: AGENT_SYSTEM_PROMPT.includes('先判类型，再选通道'),
+    has_forced_see: AGENT_SYSTEM_PROMPT.includes('第一个动作必须是 computer{action:"see"}'),
+  }, 200, request, env);
+}
+
+async function handleDiagLast(request, env) {
+  const token = request.headers.get('x-diag-token') || '';
+  if (!env.DIAG_TOKEN || token !== env.DIAG_TOKEN) return json({ error: 'forbidden' }, 403, request, env);
+  const sid = new URL(request.url).searchParams.get('session') || '';
+  if (!sid) return json({ error: 'session required' }, 400, request, env);
+  const role = (new URL(request.url).searchParams.get('role') || 'assistant').replace(/[^a-z]/g, '') || 'assistant';
+  const row = await env.DB.prepare('SELECT content, created_at, tool_calls, agent_mode FROM messages WHERE session_id = ? AND role = ? ORDER BY created_at DESC LIMIT 1').bind(sid, role).first();
+  // 顺带吐出 timeline 的类型序列，用来确认「正文段 / 思考段 / 工具」的落库顺序
+  let timeline = [];
+  try {
+    const p = JSON.parse((row && row.tool_calls) || '[]');
+    if (p && !Array.isArray(p) && Array.isArray(p.timeline)) {
+      timeline = p.timeline.map((x) => ({ t: x.type, n: x.name || '', len: String(x.text || '').length }));
+    }
+  } catch (e) {}
+  return json({ content: (row && row.content) || '', at: (row && row.created_at) || 0, agent_mode: !!(row && row.agent_mode), timeline }, 200, request, env);
+}
+
+// 调试用：最近落库的消息（只给长度和时间，不吐正文），用来确认“到底有没有写进去”。
+async function handleDiagRecent(request, env) {
+  const token = request.headers.get('x-diag-token') || '';
+  if (!env.DIAG_TOKEN || token !== env.DIAG_TOKEN) return json({ error: 'forbidden' }, 403, request, env);
+  const u = new URL(request.url);
+  const limit = Math.min(50, Number(u.searchParams.get('limit') || 15) || 15);
+  const sid = u.searchParams.get('session') || '';
+  const sql = sid
+    ? 'SELECT id, session_id, role, length(content) AS len, length(coalesce(tool_calls,\'\')) AS blocks_len, created_at, agent_mode FROM messages WHERE session_id = ? ORDER BY created_at DESC LIMIT ?'
+    : 'SELECT id, session_id, role, length(content) AS len, length(coalesce(tool_calls,\'\')) AS blocks_len, created_at, agent_mode FROM messages ORDER BY created_at DESC LIMIT ?';
+  const stmt = env.DB.prepare(sql);
+  const { results } = sid ? await stmt.bind(sid, limit).all() : await stmt.bind(limit).all();
+  return json({ rows: results || [] }, 200, request, env);
+}
+
+async function handleDiagCount(request, env) {
+  const token = request.headers.get('x-diag-token') || '';
+  if (!env.DIAG_TOKEN || token !== env.DIAG_TOKEN) return json({ error: 'forbidden' }, 403, request, env);
+  const sid = new URL(request.url).searchParams.get('session') || '';
+  const row = sid
+    ? await env.DB.prepare('SELECT COUNT(*) AS n, MIN(created_at) AS a, MAX(created_at) AS b FROM messages WHERE session_id = ?').bind(sid).first()
+    : await env.DB.prepare('SELECT COUNT(*) AS n, MIN(created_at) AS a, MAX(created_at) AS b FROM messages').first();
+  return json({ session: sid || '*', n: (row && row.n) || 0, first: (row && row.a) || 0, last: (row && row.b) || 0 }, 200, request, env);
+}
+
+// 调试用：按顺序吐出一次运行的工具轨迹，用来抓死循环。
+async function handleDiagSeq(request, env) {
+  const token = request.headers.get('x-diag-token') || '';
+  if (!env.DIAG_TOKEN || token !== env.DIAG_TOKEN) return json({ error: 'forbidden' }, 403, request, env);
+  const u = new URL(request.url);
+  const runId = u.searchParams.get('run') || '';
+  if (!runId) return json({ error: 'run required' }, 400, request, env);
+  const limit = Math.min(300, Number(u.searchParams.get('limit') || 120) || 120);
+  const { results } = await env.DB.prepare('SELECT seq, data FROM agent_events WHERE run_id = ? ORDER BY seq ASC LIMIT ?').bind(runId, limit).all();
+  const out = [];
+  for (const row of (results || [])) {
+    let d = null;
+    try { d = JSON.parse(row.data); } catch (e) { continue; }
+    if (d.tool) { out.push({ s: row.seq, t: 'call', n: d.tool, a: (d.args && (d.args.action || '')) || '', x: (d.args && d.args.x), y: (d.args && d.args.y), k: (d.args && d.args.keys) || '', txt: String((d.args && (d.args.text || d.args.command || d.args.query)) || '').slice(0, 60) }); }
+    else if (d.toolDone) { out.push({ s: row.seq, t: 'done', n: d.toolDone, a: d.action || '', r: String(d.result || '').slice(0, 80) }); }
+    else if (d.yield) { out.push({ s: row.seq, t: 'yield' }); }
+    else if (d.invocation) { out.push({ s: row.seq, t: 'invocation' }); }
+  }
+  return json({ run: runId, seq: out }, 200, request, env);
+}
+
+// 只读诊断：看最近几次运行的工具调用分布，判断有没有“动作后重复截图”。
+async function handleDiagTools(request, env) {
+  const token = request.headers.get('x-diag-token') || '';
+  if (!env.DIAG_TOKEN || token !== env.DIAG_TOKEN) return json({ error: 'forbidden' }, 403, request, env);
+  const limit = Math.min(10, Math.max(1, Number(new URL(request.url).searchParams.get('limit') || 3) || 3));
+  const runs = await env.DB.prepare('SELECT id, session_id, status, created_at FROM agent_runs ORDER BY created_at DESC LIMIT ?').bind(limit).all();
+  const out = [];
+  for (const r of (runs.results || [])) {
+    const ev = await env.DB.prepare('SELECT seq, data FROM agent_events WHERE run_id = ? ORDER BY seq').bind(r.id).all();
+    const seq = [];
+    let yields = 0;
+    let invocations = 0;
+    for (const row of (ev.results || [])) {
+      let d = null;
+      try { d = JSON.parse(row.data); } catch (e) { continue; }
+      if (!d) continue;
+      if (d.yield) { yields++; continue; }
+      if (d.invocation) { invocations++; continue; }
+      if (!d.toolDone) continue;
+      let key = String(d.toolDone || '');
+      if (d.action) key += ':' + String(d.action);
+      seq.push(key);
+    }
+    const counts = {};
+    for (const k of seq) counts[k] = (counts[k] || 0) + 1;
+    const isShot = (k) => k === 'computer:see' || k === 'computer:screenshot' || k === 'computer';
+    let dupShot = 0;
+    for (let i = 1; i < seq.length; i++) {
+      if (isShot(seq[i]) && !isShot(seq[i - 1])) dupShot++;
+    }
+    out.push({ run: r.id, session: r.session_id, status: r.status, at: r.created_at,
+               tools: seq.length, segments: yields + 1, yields, invocations, counts, shot_after_action: dupShot });
+  }
+  return json({ runs: out }, 200, request, env);
+}
+function handleModels(request, env) {
+  const list = String(env.AVAILABLE_MODELS || env.AI_MODEL || '').split(',').map((s) => s.trim()).filter(Boolean);
+  return json({ models: list, default: env.AI_MODEL || list[0] || '' }, 200, request, env);
+}
+async function handleGetSessions(request, env) {
+  const { results } = await env.DB.prepare('SELECT id, title, created_at, updated_at FROM sessions ORDER BY updated_at DESC LIMIT 100').all();
+  return json({ sessions: results || [] }, 200, request, env);
+}
+async function handleCreateSession(request, env) {
+  const id = 's_' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
+  const now = Date.now();
+  await env.DB.prepare('INSERT INTO sessions (id, title, created_at, updated_at) VALUES (?, ?, ?, ?)').bind(id, '新对话', now, now).run();
+  return json({ id, title: '新对话', created_at: now, updated_at: now }, 200, request, env);
+}
+async function handleDeleteSession(request, env) {
+  const url = new URL(request.url);
+  const id = url.pathname.split('/').pop();
+  if (!id) return json({ error: '缺少 ID' }, 400, request, env);
+  await env.DB.batch([
+    env.DB.prepare('DELETE FROM messages WHERE session_id = ?').bind(id),
+    env.DB.prepare('DELETE FROM sessions WHERE id = ?').bind(id)
+  ]);
+  return json({ ok: true }, 200, request, env);
+}
+async function handleGetMessages(request, env) {
+  const url = new URL(request.url);
+  const sessionId = url.searchParams.get('session_id');
+  if (!sessionId) return json({ error: '缺少 session_id' }, 400, request, env);
+
+  await ensureAgentModeColumn(env);
+  // 取“最近 200 条”再按时间正序：原来的 ASC + LIMIT 200 是取最早的 200 条，
+  // 长会话一旦超过 200 条，刷新后最新的消息会整段消失（看着像没落库）。
+  const { results } = await env.DB.prepare(
+    `SELECT * FROM (
+       SELECT id, role, content, reasoning_content, tool_calls, image_data, created_at, agent_mode
+       FROM messages WHERE session_id = ? ORDER BY created_at DESC, id DESC LIMIT 300
+     ) ORDER BY created_at ASC, id ASC`
+  ).bind(sessionId).all();
+
+  const list = (results || []).map(mapMessageRow);
+
+  return json({ messages: list }, 200, request, env);
+}
+// 数据库行 → 前端消息对象（两个读取接口共用，避免字段漂移）
+function mapMessageRow(m) {
+  let parsedTools = [];
+  let parsedBlocks = [];
+  if (m.tool_calls) {
+    try {
+      const parsed = JSON.parse(m.tool_calls);
+      if (Array.isArray(parsed)) parsedTools = parsed;               // 旧格式：纯工具数组
+      else if (parsed && typeof parsed === 'object') {               // 新格式：{tools, timeline}
+        parsedTools = Array.isArray(parsed.tools) ? parsed.tools : [];
+        parsedBlocks = Array.isArray(parsed.timeline) ? parsed.timeline : [];
+      }
+    } catch (e) {}
+  }
+  let images = [];
+  if (m.image_data) {
+    try {
+      const parsed = JSON.parse(m.image_data);
+      if (Array.isArray(parsed)) images = parsed;
+      else images = [m.image_data];
+    } catch (e) { images = [m.image_data]; }
+  }
+  return {
+    id: m.id, role: m.role, content: m.content || '', reasoning: m.reasoning_content || '',
+    tool_calls: parsedTools, blocks: Array.isArray(parsedBlocks) ? parsedBlocks : [],
+    images: images, agent_mode: !!m.agent_mode, created_at: m.created_at || 0,
+  };
+}
+
+async function sha256Hex(input) {
+  const buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(String(input)));
+  return Array.from(new Uint8Array(buf)).map((b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+// 一条消息的指纹：把不可变字段拼起来做 sha256。客户端只负责“原样回报上次拿到的 digest”，
+// 不自己算，避免两端序列化差异（JSON 空格、字段顺序）导致永远对不上。
+async function messageDigest(row) {
+  return sha256Hex([
+    row.id, row.session_id || '', row.role || '',
+    row.content || '', row.reasoning_content || '', row.tool_calls || '', row.created_at || 0,
+  ].join('\u0000'));
+}
+
+// 同步 / 翻页二合一：
+//  - 不带游标：回最近 300 条（全量，客户端重建或增量合并）
+//  - after_id + after_digest：校验通过只回新消息，校验不过回全量
+//  - before_id：往前翻一页更早的消息（「加载更早」用）
+async function handleSyncMessages(request, env) {
+  const u = new URL(request.url);
+  const sid = String(u.searchParams.get('session_id') || '');
+  if (!sid) return json({ error: '缺少 session_id' }, 400, request, env);
+  const afterId = Number(u.searchParams.get('after_id') || 0) || 0;
+  const afterDigest = String(u.searchParams.get('after_digest') || '');
+  const beforeId = Number(u.searchParams.get('before_id') || 0) || 0;
+  let limit = Number(u.searchParams.get('limit') || 0) || 0;
+  if (!limit) limit = beforeId > 0 ? 100 : 300;
+  limit = Math.max(1, Math.min(300, limit));
+  await ensureAgentModeColumn(env);
+
+  const cols = 'id, role, content, reasoning_content, tool_calls, image_data, created_at, agent_mode';
+  const total = (await env.DB.prepare('SELECT COUNT(*) AS n FROM messages WHERE session_id = ?').bind(sid).first() || {}).n || 0;
+
+  // 往前翻页：游标就是当前最老那条的 id，取比它小的最近 limit 条，再按 id 正序返回
+  if (beforeId > 0) {
+    const r = await env.DB.prepare(`SELECT ${cols} FROM messages WHERE session_id = ? AND id < ? ORDER BY id DESC LIMIT ?`)
+      .bind(sid, beforeId, limit).all();
+    const rows = (r.results || []).reverse();
+    const oldestId = rows.length ? rows[0].id : 0;
+    let hasMore = false;
+    if (oldestId) {
+      hasMore = !!(await env.DB.prepare('SELECT 1 AS x FROM messages WHERE session_id = ? AND id < ? LIMIT 1').bind(sid, oldestId).first());
+    }
+    return json({ messages: rows.map(mapMessageRow), page: true, full: false, hasMore, oldestId, total }, 200, request, env);
+  }
+
+  let rows = [];
+  let full = true;
+  let reason = 'no_cursor';
+
+  if (afterId > 0 && afterDigest) {
+    const anchor = await env.DB.prepare(`SELECT ${cols}, session_id FROM messages WHERE id = ? AND session_id = ?`)
+      .bind(afterId, sid).first();
+    if (!anchor) {
+      reason = 'anchor_missing';
+    } else if (await messageDigest(anchor) !== afterDigest) {
+      reason = 'digest_mismatch';
+    } else {
+      full = false;
+      reason = '';
+      const r = await env.DB.prepare(`SELECT ${cols} FROM messages WHERE session_id = ? AND id > ? ORDER BY id ASC LIMIT ?`)
+        .bind(sid, afterId, limit).all();
+      rows = r.results || [];
+    }
+  }
+
+  if (full) {
+    const r = await env.DB.prepare(
+      `SELECT * FROM (SELECT ${cols} FROM messages WHERE session_id = ? ORDER BY id DESC LIMIT ?) ORDER BY id ASC`
+    ).bind(sid, limit).all();
+    rows = r.results || [];
+  }
+
+  let last = null;
+  if (rows.length) {
+    const lr = rows[rows.length - 1];
+    last = { id: lr.id, digest: await messageDigest({ ...lr, session_id: sid }) };
+  } else if (!full && afterId > 0) {
+    last = { id: afterId, digest: afterDigest };
+  }
+
+  // 还有更早的历史没有下发？（给前端决定要不要显示「加载更早」）
+  const oldestId = rows.length ? rows[0].id : 0;
+  let hasMore = false;
+  if (full && oldestId) {
+    hasMore = !!(await env.DB.prepare('SELECT 1 AS x FROM messages WHERE session_id = ? AND id < ? LIMIT 1').bind(sid, oldestId).first());
+  }
+
+  return json({ messages: rows.map(mapMessageRow), full, reason, total, last, hasMore, oldestId }, 200, request, env);
+}
+
+// agent 模式要和普通模式分开渲染，所以单独一列记：老库第一次插入时补列，已存在就忽略
+async function ensureAgentModeColumn(env) {
+  if (globalThis.__agentModeCol) return;
+  try {
+    await env.DB.prepare('ALTER TABLE messages ADD COLUMN agent_mode INTEGER DEFAULT 0').run();
+  } catch (e) { /* duplicate column */ }
+  globalThis.__agentModeCol = true;
+}
+
+// 模型偶尔会把“后端怎么分段续跑”写进给用户看的正文（“请稍候，系统将自动进入下一段继续操作”）。
+// 这对用户没有任何信息量，属于内部机制泄漏；落库前按句剥掉，前端渲染还有一份同样的兜底。
+const INTERNAL_TALK_RE = /((系统|后台|平台|本段|本次运行).{0,16}(下一段|下一轮|切段|续跑|请求上限|子请求|自动进入|自动切换)|(下一段|下一轮).{0,10}(继续|接着|自动)|请稍候.{0,14}(系统|下一段))/;
+function stripInternalTalk(text) {
+  if (!text) return text;
+  const kept = String(text).split(/(?<=[。！？!?；;\n])/).filter((s) => !INTERNAL_TALK_RE.test(s));
+  return kept.join('').replace(/^[ \t，,、]+/, '');
+}
+// timeline 里的正文段同样可能是这类句子，一并清掉再序列化
+function stripInternalTalkFromTimeline(json) {
+  if (!json) return json;
+  try {
+    const obj = JSON.parse(json);
+    if (obj && Array.isArray(obj.timeline)) {
+      for (const t of obj.timeline) {
+        if (t && t.type === 'text' && typeof t.text === 'string') t.text = stripInternalTalk(t.text);
+      }
+      return JSON.stringify(obj);
+    }
+  } catch (e) { /* 结构不认识就原样放回 */ }
+  return json;
+}
+
+async function insertAssistantMessage(env, sessionId, content, reasoning, toolCallsJson, agentMode) {
+  content = stripInternalTalk(content);
+  toolCallsJson = stripInternalTalkFromTimeline(toolCallsJson);
+  const size = textBytes(content) + textBytes(reasoning) + textBytes(toolCallsJson);
+  const now = Date.now();
+  await ensureAgentModeColumn(env);
+  await env.DB.batch([
+    env.DB.prepare(`INSERT INTO messages (session_id, role, content, reasoning_content, tool_calls, image_data, created_at, size_bytes, agent_mode) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+      .bind(sessionId, 'assistant', content || '', reasoning || '', toolCallsJson || '[]', null, now, size, agentMode ? 1 : 0),
+    env.DB.prepare(`UPDATE storage_stats SET total_bytes = total_bytes + ? WHERE id = 1`).bind(size)
+  ]);
+  await purgeIfNeeded(env);
+}
+async function insertMessage(env, sessionId, role, content, imageDataJson) {
+  const size = textBytes(content) + (imageDataJson ? textBytes(imageDataJson) : 0);
+  const now = Date.now();
+  await env.DB.batch([
+    env.DB.prepare(`INSERT INTO messages (session_id, role, content, reasoning_content, tool_calls, image_data, created_at, size_bytes) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`)
+      .bind(sessionId, role, content || '', '', '[]', imageDataJson || null, now, size),
+    env.DB.prepare(`UPDATE storage_stats SET total_bytes = total_bytes + ? WHERE id = 1`).bind(size)
+  ]);
+  await purgeIfNeeded(env);
+}
+async function purgeIfNeeded(env) {
+  const row = await env.DB.prepare('SELECT total_bytes FROM storage_stats WHERE id = 1').first();
+  if (!row || row.total_bytes <= STORAGE_CAP) return;
+  while (true) {
+    const { results } = await env.DB.prepare(`SELECT id, size_bytes FROM messages ORDER BY created_at ASC LIMIT 1`).all();
+    if (!results || !results.length) break;
+    const oldest = results[0];
+    await env.DB.batch([
+      env.DB.prepare('DELETE FROM messages WHERE id = ?').bind(oldest.id),
+      env.DB.prepare('UPDATE storage_stats SET total_bytes = total_bytes - ? WHERE id = 1').bind(oldest.size_bytes),
+    ]);
+    const fresh = await env.DB.prepare('SELECT total_bytes FROM storage_stats WHERE id = 1').first();
+    if (!fresh || fresh.total_bytes <= STORAGE_TARGET) break;
+  }
+}
