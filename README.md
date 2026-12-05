@@ -5,33 +5,25 @@
 <p align="center">
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-AGPL--3.0-2ed3a6?style=flat-square" alt="License"></a>
   <img src="https://img.shields.io/badge/Cloudflare-Workers%20%2B%20D1-f38020?style=flat-square" alt="Cloudflare">
-  <img src="https://img.shields.io/badge/frontend-single%20file-2ed3a6?style=flat-square" alt="single file">
   <img src="https://img.shields.io/badge/agent-7%20tools-555?style=flat-square" alt="7 tools">
 </p>
 
 <p align="center">
-  一个自托管的 AI 聊天前端 + 能真正干活的 Agent 后端。<br>
-  前端是一个 HTML 文件，后端是一个 Cloudflare Worker，中间没有构建、没有容器、没有服务器要养。
-</p>
-
-<p align="center">
-  <a href="#快速开始">快速开始</a> ·
-  <a href="#架构">架构</a> ·
-  <a href="#agent-模式">Agent</a> ·
-  <a href="docs/ARCHITECTURE.md">设计文档</a> ·
-  <a href="docs/DEPLOY.md">部署手册</a>
+  自托管的 AI 对话 + Agent。一个单文件前端、一个 Cloudflare Worker，不养服务器。<br>
+  下面这份文档只干一件事：<b>让你在 20 分钟内把它跑起来</b>。
 </p>
 
 ---
 
-## 这是什么
+## 目录
 
-我不想要一个"套壳聊天页"，也不想为了跑一个对话界面去维护 Node 服务、数据库和反向代理。所以这个项目只有两块：
-
-- **`web/index.html`** —— 全部前端。3700 行，内联 CSS/JS，无 npm、无构建。改一行，传上去，刷新就是新版本。
-- **`worker/index.js`** —— 全部后端。对话、鉴权、Agent 编排、事件流、语音合成，全在一个 Worker 里，数据落在 D1。
-
-它的重点不是"能聊天"，而是**能干活**：Agent 可以在云端 Linux 沙箱里执行命令、读写文件、操作浏览器、截图，任务长了交给 Workflow 续跑，你关掉页面、换台设备回来，时间线还在。
+- [它能做什么](#它能做什么)
+- [部署前准备](#部署前准备)
+- [四步跑起来](#四步跑起来)
+- [环境变量完全指南](#环境变量完全指南)
+- [部署后自检](#部署后自检)
+- [常见问题](#常见问题)
+- [安全须知](#安全须知)
 
 <table>
 <tr>
@@ -39,231 +31,213 @@
 <td width="50%"><img src="assets/screenshot-drawer.png" alt="执行过程抽屉"></td>
 </tr>
 <tr>
-<td align="center"><sub>正文与执行步骤按真实发生顺序交错，失败的那一步单独标红</sub></td>
-<td align="center"><sub>抽屉里是完整时间线：思考、命令、返回，逐条可展开</sub></td>
+<td align="center"><sub>正文与执行步骤按真实顺序交错</sub></td>
+<td align="center"><sub>抽屉里是完整执行时间线</sub></td>
 </tr>
 </table>
 
-## 功能
+## 它能做什么
 
-**对话**
+| 能力 | 需不需要额外配置 |
+| --- | --- |
+| 流式对话、多模型切换、图片输入、Markdown | 只需要一个模型 API |
+| 历史记录、多会话、本地缓存、断网不白屏 | 只需要 D1 |
+| 语音朗读（Edge TTS，Google 兜底） | **不用配**，开箱可用 |
+| Agent 执行命令、读写文件、操作浏览器、截图 | 需要 InstaBox 沙箱凭据 |
+| Agent 长任务断线续跑（关页面也继续） | 需要 Workflows + `RESUME_BASE_URL` |
+| 联网搜索 | 可选，配了 AnySearch 更好，不配也能用 |
 
-- SSE 流式输出，收到一段画一段，不做假进度
-- 多模型切换，接口按 OpenAI Chat Completions 兼容
-- 图片输入、截图回看、Markdown 与代码高亮
-- 语音朗读（TTS）与浏览器端语音输入
-- 历史分页 + IndexedDB 本地缓存：刷新先出缓存，再和服务端对齐，弱网不白屏
+## 部署前准备
 
-**Agent 模式**
+三样东西，缺一个都跑不起来：
 
-- 七个工具：`shell`、`read_file`、`write_file`、`computer`、`take_screenshot`、`web_search`、`wait`
-- 一条消息里可以是「说一句 → 跑命令 → 说一句」，顺序由 `blocks` 保存，不靠前端猜
-- 执行步骤可点开抽屉，逐条看参数、返回、耗时、失败原因
-- 长任务交给 Workflow：断线、切后台、换设备，回来还能接着看
-- 任务先分类再动手：内容题直接答、机器内部题走 shell、必须看界面才动浏览器
-
-**工程上**
-
-- `/api/version` 暴露构建号，前端发现版本变了就自动换版，不用手动清缓存
-- `/api/diag/prompt` 输出提示词指纹，用来确认线上跑的到底是哪一版
-- 一套事件协议同时支撑实时流、断线重连、历史回放
-
-## 架构
-
-```mermaid
-flowchart LR
-    U[浏览器 / 手机] -->|HTTPS| P[Pages<br/>单文件前端]
-    P -->|/api/*| W[Worker<br/>对话 / 鉴权 / Agent]
-    W -->|SSE| P
-    W --> D[(D1<br/>sessions / messages / events)]
-    W --> WF[Workflows<br/>agent-run / agent-wait]
-    WF -->|续跑回调| W
-    W -->|工具调用| S[云端沙箱<br/>shell / 文件 / 桌面]
-    W -->|web_search| X[抓取与搜索接口]
-    W -->|流式请求| M[OpenAI 兼容模型 API]
-```
-
-一次请求的路径：
-
-1. 前端 `POST /api/chat`，带会话 id 与消息；Worker 用 `AUTH_SECRET` 签发的 token 校验身份。
-2. 用户消息先落库，再向模型发起流式请求，边收边通过 SSE 推给前端。
-3. 模型要调工具时，Worker 执行工具、写事件（带 `seq` 与 `callId`）、继续下一轮，直到给出最终答复。
-4. 断线后前端用 `/api/agent/events?seq=` 从断点续上，事件幂等，不重复也不漏。
-5. 结束时把事件折叠成 `blocks` 存进消息表，历史渲染不需要回放事件。
-
-细节与取舍见 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)。
-
-## 目录
-
-```
-.
-├── worker/
-│   ├── index.js                 # 后端全部逻辑（对话、鉴权、Agent、TTS、诊断）
-│   └── wrangler.toml.example
-├── web/
-│   ├── index.html               # 前端全部逻辑（178 KB / 3706 行）
-│   ├── favicon.ico
-│   └── apple-touch-icon.png
-├── docs/
-│   ├── ARCHITECTURE.md
-│   └── DEPLOY.md
-├── assets/                      # README 用图
-├── LICENSE                      # AGPL-3.0
-└── NOTICE
-```
-
-## 快速开始
-
-### 0. 前置
-
-- Cloudflare 账号（Workers + Pages + D1 + Workflows）
-- Node.js 18+，只为跑 `wrangler`
-- 一个 OpenAI 兼容的模型服务（自建 vLLM、各家云 API 都行）
+1. **Cloudflare 账号**，开通 Workers、Pages、D1。想用长任务再开 Workflows。
+2. **一个 OpenAI 兼容的模型服务**。可以是云 API（NVIDIA NIM / DeepSeek / 硅基流动 / OpenAI…），也可以是自己跑的 vLLM、Ollama（带 OpenAI 兼容层）。你需要拿到它的 **Base URL**、**API Key**、**模型 id** 三样。
+3. **Node.js 18+**，只用来跑 `wrangler`。
 
 ```bash
 npm i -g wrangler
 wrangler login
 ```
 
-### 1. 建库
+可选：想用 Agent 的执行能力，再准备一个 [InstaBox](https://instabox.sh) 账号（拿 API Key 和机器 ID）。
+
+## 四步跑起来
+
+### 第 1 步：建数据库
 
 ```bash
 wrangler d1 create ai-db
-# 把返回的 database_id 填进 worker/wrangler.toml
 ```
 
-表结构由 Worker 首次请求时自动创建（`sessions` / `messages` / 事件表），不用手动跑 SQL。
+输出里有一行 `database_id = "xxxxxxxx-xxxx-..."`，**复制下来**，下一步要用。
 
-### 2. 部署 Worker
+表结构不用管，Worker 第一次被访问时会自己建。
+
+### 第 2 步：填配置
 
 ```bash
 cd worker
 cp wrangler.toml.example wrangler.toml
 ```
 
-改 `[vars]`：
+打开 `wrangler.toml`，改这四行（其余先不动）：
 
 ```toml
-AI_BASE_URL = "https://api.example.com/v1"
-AI_MODEL = "your-model-id"
-LOGIN_USERNAME = "your-name"
-RESUME_BASE_URL = "https://ai.example.com"   # Workflow 续跑回调自己
+[vars]
+AI_BASE_URL = "https://integrate.api.nvidia.com/v1"   # 你的模型服务根地址，结尾带 /v1
+AI_MODEL = "your-model-id"                             # 模型 id
+LOGIN_USERNAME = "your-name"                           # 你自己定的登录名
+RESUME_BASE_URL = "https://ai.example.com"             # 你的站点根地址，结尾不带斜杠，暂时不知道就留占位
+
+[[d1_databases]]
+binding = "DB"
+database_name = "ai-db"
+database_id = "<第 1 步复制的 id>"
 ```
 
-配密钥：
+### 第 3 步：写密钥
 
 ```bash
-wrangler secret put AI_API_KEY       # 模型服务 key
-wrangler secret put AUTH_SECRET      # 登录 token 签名密钥，随便一串长随机串
-wrangler secret put LOGIN_PASSWORD
-wrangler secret put DIAG_TOKEN       # 可选，诊断接口通行证
-wrangler secret put INSTABOX_API_KEY # 可选，没有它 Agent 只能做纯文本工具
+wrangler secret put AI_API_KEY       # 模型服务的 key
+wrangler secret put AUTH_SECRET      # 自己生成：openssl rand -hex 32
+wrangler secret put LOGIN_PASSWORD   # 你自己定的登录密码
+```
+
+想用 Agent 的话再加一条（没有可以跳过，但 Agent 就只能聊天不能干活）：
+
+```bash
+wrangler secret put INSTABOX_API_KEY
+```
+
+然后部署：
+
+```bash
 wrangler deploy
 ```
 
-自检：
+### 第 4 步：部署前端并接路由
 
 ```bash
-curl -s https://ai.example.com/api/version
-curl -s -H "x-diag-token: $DIAG_TOKEN" https://ai.example.com/api/diag/prompt
-```
-
-### 3. 部署前端
-
-```bash
-cd web
-wrangler pages project create yaoai
+cd ../web
+wrangler pages project create yaoai        # 首次才需要
 wrangler pages deploy . --project-name yaoai --branch main
 ```
 
-### 4. 接上路由
+回到 Cloudflare 面板，做两件事：
 
-在 Cloudflare 面板：
+1. 给 Pages 项目 `yaoai` 绑定域名，比如 `ai.example.com`
+2. 在同一个域名下加一条 Worker 路由：`ai.example.com/api/*` → 选你刚部署的 Worker
 
-1. `ai.example.com` 绑定 Pages 项目
-2. 同域添加 Worker 路由 `ai.example.com/api/*` → 你的 Worker
+顺序必须是「`/api/*` 走 Worker，其余走 Pages」。做完访问 `https://ai.example.com`，能看到登录页就成功了。
 
-`/api/*` 必须优先命中 Worker，其余走 Pages。后端跟前端同域，前端不需要配接口地址。
+## 环境变量完全指南
 
-完整步骤与排错见 [docs/DEPLOY.md](docs/DEPLOY.md)。
+分成五组。**打 ★ 的是不填就跑不起来**，其余按需。
 
-## 环境变量
+### 一、模型（决定 AI 聪不聪明）
 
-★ 为必填。
+| 变量 | 必填 | 是什么 / 从哪获取 | 示例 |
+| --- | --- | --- | --- |
+| `AI_API_KEY` | ★ | 模型服务的密钥。在服务商控制台的 API Keys 页面创建；自建 vLLM / Ollama 时随便填一个非空字符串 | `sk-abc123...` |
+| `AI_BASE_URL` | ★ | 模型服务的 **根地址**，必须以 `/v1` 结尾——代码会自动拼 `/chat/completions`。在服务商文档里找 "Base URL"，别把完整的 `/chat/completions` 地址填进来 | `https://integrate.api.nvidia.com/v1`<br>`https://api.deepseek.com/v1` |
+| `AI_MODEL` | ★ | 模型 id，要和 Base URL 那边的服务对得上。不确定就 `curl $AI_BASE_URL/models -H "Authorization: Bearer $KEY"` 看列表 | `deepseek-chat` |
+| `AVAILABLE_MODELS` | | 逗号分隔的模型列表。填了多个，前端右上角会出现切换器；不填就只有 `AI_MODEL` 一个 | `m1,m2,m3` |
+| `MAX_OUTPUT_TOKENS` | | 单次回复输出上限，默认 `65535`，最小 `1024`。上游报 `max_tokens too large` 时代码会自动对半退让，一般不用改 | `32768` |
 
-| 变量 | 类型 | 说明 |
-| --- | --- | --- |
-| ★ `AI_API_KEY` | Secret | 模型服务 key |
-| ★ `AI_BASE_URL` | Var | 兼容 OpenAI 的 base URL |
-| ★ `AI_MODEL` | Var | 默认模型 id |
-| `AVAILABLE_MODELS` | Var | 逗号分隔；多于一个时前端出现切换器 |
-| ★ `AUTH_SECRET` | Secret | 登录 token 签名密钥 |
-| ★ `LOGIN_USERNAME` / `LOGIN_PASSWORD` | Var / Secret | 站点登录账号 |
-| `DIAG_TOKEN` | Secret | `/api/diag/*` 的请求头令牌，不设则关闭该组接口 |
-| `MAX_OUTPUT_TOKENS` | Var | 单次回复输出上限 |
-| `RESUME_BASE_URL` | Var | Workflow 续跑时回调的站点根地址 |
-| `RESUME_TOKEN` | Secret | 续跑接口内部令牌，默认回落到 `AUTH_SECRET` |
-| `INSTABOX_API_KEY` / `INSTABOX_MACHINE_ID` | Secret | Agent 沙箱凭据 |
-| `INSTABOX_LEASE_TTL` | Var | 沙箱租约时长（秒） |
-| `ANYSEARCH_KEY` / `ANYSEARCH_API_KEY` | Secret | `web_search` 的可选上游，不配则走默认抓取链路 |
+> 常见坑：Base URL 少写 `/v1`，或者写成了 `.../v1/chat/completions`，都会 404。
 
-## API
+### 二、登录与安全（决定谁能进来）
 
-| 方法 | 路径 | 作用 |
-| --- | --- | --- |
-| POST | `/api/login` | 账号密码换 token |
-| GET | `/api/me` | 当前登录用户 |
-| GET | `/api/models` | 可用模型列表 |
-| GET / POST / DELETE | `/api/sessions` | 会话增删查 |
-| GET | `/api/messages/sync` | 增量同步（带 digest，对不上回全量） |
-| GET | `/api/messages/page` | 往前翻历史 |
-| POST | `/api/chat` | 对话主入口（SSE） |
-| POST | `/api/chat/cancel` | 中断当前生成 |
-| POST | `/api/agent/run` | 启动 Agent 任务 |
-| GET | `/api/agent/events` | 按 `seq` 拉事件，断线续传 |
-| GET | `/api/agent/status` | 任务状态 |
-| POST | `/api/agent/resume` | 续跑（Workflow 回调） |
-| POST | `/api/tts` | 文本转语音 |
-| GET | `/api/version` | 构建号 |
+| 变量 | 必填 | 是什么 / 从哪获取 | 示例 |
+| --- | --- | --- | --- |
+| `AUTH_SECRET` | ★ | 签发登录 token 的 HMAC 密钥。**自己生成**，别用代码里的兜底值：`openssl rand -hex 32` | 64 位十六进制串 |
+| `LOGIN_USERNAME` | ★ | 你的登录名，写在 `wrangler.toml` 的 `[vars]` 里 | `yaoyao` |
+| `LOGIN_PASSWORD` | ★ | 你的登录密码，用 `wrangler secret put` 存 | 自己定 |
+| `DIAG_TOKEN` | | 诊断接口 `/api/diag/*` 的令牌，请求时放在 `x-diag-token` 头里。**不填这组接口直接关闭（403）**，建议关着 | `openssl rand -hex 16` |
 
-## Agent 模式
+### 三、Agent 沙箱（决定它能不能干活）
 
-三个刻意的设计，都是踩坑之后改出来的：
+| 变量 | 必填 | 是什么 / 从哪获取 | 示例 |
+| --- | --- | --- | --- |
+| `INSTABOX_API_KEY` | 用 Agent 则★ | InstaBox 的 API Key，登录 [instabox.sh](https://instabox.sh) 面板创建。接口地址固定为 `https://api.instabox.sh/v1` | `ib_...` |
+| `INSTABOX_MACHINE_ID` | 用 Agent 则★ | 你要操作的那台沙箱机器的 ID，在 InstaBox 面板的机器列表里复制。不填会报「未找到机器」 | `m_xxxx` |
+| `INSTABOX_LEASE_TTL` | | 沙箱租约时长（秒）。留空用默认值，一般不用改 | `1800` |
+| `RESUME_BASE_URL` | 用长任务则★ | Workflow 续跑时回调自己的地址，填你的站点根，**结尾不要带斜杠** | `https://ai.example.com` |
+| `RESUME_TOKEN` | | 续跑接口内部令牌。不填会自动回落到 `AUTH_SECRET`，单机自用一般不用单独设 | 随机串 |
 
-**一、先分类，再动手。**
-早期把"运行时巡检"写成强制前置，结果模型对任何问题都先截屏——连"这个报错什么意思"都要看一眼桌面。现在先判类型：内容题直接答，机器内部题走 shell，必须看界面才用浏览器，混合题拆开做。默认路径不碰屏幕。
+> 没有 Sandbox 凭据时，Agent 模式仍然可用，只是 `shell` / 文件 / 浏览器类工具会失败，等于只会聊天。
 
-**二、工具结果是事件，不是普通消息。**
-工具调用、返回、失败都进事件表，带自增 `seq` 与 `callId`。前端渲染、断线续传、历史回放用的是同一份数据，所以刷新之后时间线不会重排，也不会出现"第 27 步点击了 96,426 但显示未执行"这种自相矛盾。
+### 四、联网搜索（可选）
 
-**三、CLI 有天花板，该升级就升级。**
-shell 拿不到 JS 渲染后的 DOM，过不了登录、验证码、需要点击才出数据的页面。这类场景直接切到浏览器，别在命令行里硬啃——这也是提示词里明确写给模型的一条。
+| 变量 | 必填 | 是什么 / 从哪获取 | 示例 |
+| --- | --- | --- | --- |
+| `ANYSEARCH_KEY` | | AnySearch 的 key，注册后在控制台拿。**不填也能搜**，会走默认抓取链路（Firecrawl / Bing），只是稳定性差一点 | `as_...` |
+| `ANYSEARCH_API_KEY` | | 同上，历史兼容的名字，两者填一个就行 | — |
 
-## 安全
+### 五、不用配的（省得你找）
 
-- 密钥全部走 `wrangler secret`，仓库里没有任何真实 key、token、数据库 id、邮箱
-- 登录用 `AUTH_SECRET` 签发 token，前端只存 localStorage，不做"记住密码"
-- 诊断接口默认需要 `DIAG_TOKEN`，不配置时整组关闭
-- 这是给自己用的项目，不是多租户 SaaS：没有用户体系、没有配额、没有审计日志。要开放给他人使用，请自己补
+- **语音朗读**：内置 Edge TTS，失败自动回退 Google TTS，**不需要任何 key**。
+- **前端接口地址**：前后端同域，前端自动请求 `/api/*`，没有 `API_URL` 这种变量。
+- **数据库表**：不用手写 SQL，首次请求自动建表。
+- **CORS**：同域部署不需要配。
 
-## 已知限制
+## 部署后自检
 
-- 前端是单文件：改起来爽，但没类型检查、没组件复用。继续长下去应该先拆模块
-- 没有测试。改核心逻辑前先用 `/api/diag/*` 对一遍线上行为
-- Agent 依赖外部沙箱服务；没有沙箱时，`shell` / `computer` / 文件类工具不可用
-- 语音识别走浏览器原生能力，Safari 上体验一般
+三条命令，逐条对：
 
-## 致谢与第三方
+```bash
+# 1. 前端和路由是否通（应返回 HTML）
+curl -s -o /dev/null -w "%{http_code}\n" https://ai.example.com/
 
-- 模型推理由你配置的 OpenAI 兼容服务提供
-- Agent 的云端沙箱能力依赖 [InstaBox](https://instabox.sh)（第三方商业服务，凭据自备）
-- `web_search` 的抓取链路调用 Firecrawl / AnySearch / Bing 的公开接口，结果版权归各来源
-- 运行平台为 Cloudflare Workers / Pages / D1 / Workflows
+# 2. 后端是否活着（应返回 {"version":"..."}）
+curl -s https://ai.example.com/api/version
 
-完整清单见 [NOTICE](NOTICE)。
+# 3. 诊断接口（配了 DIAG_TOKEN 才有；应返回提示词长度与路由列表）
+curl -s -H "x-diag-token: $DIAG_TOKEN" https://ai.example.com/api/diag/prompt
+```
+
+第 2 条 404 → Worker 路由没配好；第 2 条 500 → 多半是 `AI_BASE_URL` / D1 绑定填错，用 `wrangler tail` 看日志。
+
+然后浏览器打开首页，用 `LOGIN_USERNAME` / `LOGIN_PASSWORD` 登录，随便问一句。能流式吐字就说明模型链路通了。
+
+## 常见问题
+
+**登录后马上掉线 / 一直 401**
+`AUTH_SECRET` 改过，旧 token 全部失效。清掉浏览器 localStorage 里的 `yaonet_token` 重新登录。
+
+**能打开页面但发消息没反应**
+先看 `/api/version` 是否有返回。有返回说明路由通了，问题在模型侧：`wrangler tail` 看是不是 401（key 错）或 404（Base URL 错）。
+
+**Agent 一直提示要绑定 InstaBox**
+没配 `INSTABOX_API_KEY` / `INSTABOX_MACHINE_ID`。这两个配好并重新 `wrangler deploy` 后才会出现沙箱工具。
+
+**Agent 能跑命令但不截图**
+`take_screenshot` 依赖沙箱的桌面环境。机器没装桌面就只能执行命令、读写文件。
+
+**语音点不动 / 没声音**
+TTS 走 Edge 的 WebSocket，某些网络环境会被拦。代码里有 Google 回退；两个都失败就是网络问题，不是配置问题。
+
+**刷新后历史消息少了**
+前端先读本地缓存再对齐服务端，正常情况下会补齐。如果 D1 里确实没数据，检查 `[[d1_databases]]` 的 `binding` 必须叫 `DB`。
+
+**改了代码部署了但页面没变**
+Pages 有缓存。给 URL 加 `?cb=123` 验证是不是缓存；确认是新版后等缓存过期或在面板 Purge。线上文件和本地文件差两行是 Cloudflare 注入的脚本，正常。
+
+**模型列表里只有一项**
+`AVAILABLE_MODELS` 没填，或只填了一个。填多个（逗号分隔）且都在同一 Base URL 下可用才会出现切换器。
+
+## 安全须知
+
+- `AUTH_SECRET` 必须自己设。代码里有兜底值，但兜底值意味着别人也能伪造 token。
+- 这是一个**单人使用**的项目：没有用户表、没有配额、没有审计。要开放给别人用，请自己加。
+- `DIAG_TOKEN` 不配就等于关闭诊断接口，建议保持关闭；要用时临时开、用完删。
+- 仓库里没有任何真实密钥。你填的所有值都应该走 `wrangler secret`，不要提交进 git。
+
+## 想了解内部实现
+
+部署和配置看完就够了。想改代码、想知道事件协议与缓存策略为什么这么设计，看 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)；逐步部署与排错细节看 [docs/DEPLOY.md](docs/DEPLOY.md)。
 
 ## License
 
 [AGPL-3.0](LICENSE) © 2026 yaoyao
-
-你可以自由使用、修改、分发；如果把它改成对外提供的网络服务，需要同样以 AGPL-3.0 开放源码。
