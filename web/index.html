@@ -4,7 +4,7 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover, interactive-widget=resizes-content">
 <title>YAONET</title>
-<meta name="yaonet-build" content="2026-12-06-1435">
+<meta name="yaonet-build" content="2026-12-06-1440">
 <link rel="icon" href="/favicon.ico" sizes="any">
 <link rel="apple-touch-icon" href="/apple-touch-icon.png">
 <link href="https://fonts.googleapis.com/css2?family=Manrope:wght@400;500;600;700;800&display=swap" rel="stylesheet">
@@ -3780,6 +3780,15 @@ async function runStream(aiIdx, searchEnabled, agentMode) {
               } catch (err) { console.warn('截图解码失败', err); }
             }
 
+            if (o.image && !o.image.data && o.image.dropped) {
+              const blocks = currentMessages[aiIdx].blocks || [];
+              for (let i = blocks.length - 1; i >= 0; i--) {
+                const b = blocks[i];
+                if (b && b.type === 'tool' && b.status === 'running') { b.shotSkipped = true; b.imageMeta = { width: o.image.width, height: o.image.height, bytes: o.image.bytes }; break; }
+              }
+              scheduleLiveDrawerRefresh();
+            }
+
             if (o.toolDone) {
               if (agentStyle) {
                 const arr = currentMessages[aiIdx].blocks;
@@ -4479,6 +4488,11 @@ function showStepsDetail(steps, think, opts) {
           <div class="step-section-label">屏幕截图</div>
           ${shotCardHtml(b.imageUrl, b.imageMeta || {})}
         </div>`;
+    } else if (b.shotSkipped) {
+      html += `<div class="step-section">
+          <div class="step-section-label">屏幕截图</div>
+          <div class="code-box"><span class="muted">（按设置不保存截图）</span></div>
+        </div>`;
     }
     return { html, argText, block: b, status: st };
   };
@@ -4707,6 +4721,17 @@ function showToolDetail(block, think) {
         </div>
       </div>
     `;
+  }
+
+  if (!block.imageUrl && block.shotSkipped) {
+    html += `
+      <div class="step-item">
+        <div class="step-icon success">✓</div>
+        <div class="step-content">
+          <div class="step-title">屏幕截图</div>
+          <div class="shot-meta"><span class="dot"></span><span>（按设置不保存截图）</span></div>
+        </div>
+      </div>`;
   }
 
   if (block.imageUrl) {

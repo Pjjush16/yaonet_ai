@@ -917,7 +917,8 @@ export class AgentWorkflow extends WorkflowEntrypoint {
               convo.push({ role: 'tool', tool_call_id: call.id, content: cleanText });
             }
             const uiShot = shot; // 界面只显示第一张（纯图），标注图留给模型
-            await emit({ image: { mime: uiShot.mime, data: uiShot.data, bytes: uiShot.bytes, name, width: uiShot.width, height: uiShot.height } });
+            // 截图一律不落库：base64 只在这一次 SSE 传完就丢，库里只留尺寸元信息
+            await emit({ image: { mime: uiShot.mime, dropped: true, bytes: uiShot.bytes, name, width: uiShot.width, height: uiShot.height } });
           } else {
             convo.push({ role: 'tool', tool_call_id: call.id, content: cleanText });
           }
@@ -927,7 +928,7 @@ export class AgentWorkflow extends WorkflowEntrypoint {
             b.status = status;
             b.result = cleanText.length > 2000 ? cleanText.slice(0, 2000) + '…（已截断）' : cleanText;
           }
-          await emit({ toolDone: name, ...(name === 'computer' ? { action: String(args.action || '') } : {}), callId: call.id, result: cleanText, status });
+          await emit({ toolDone: name, ...(name === 'computer' ? { action: String(args.action || '') } : {}), callId: call.id, result: stripInlineBase64(cleanText), status });
         }
 
         if (budgetExhausted) {
@@ -1041,6 +1042,8 @@ export default {
     if (path === '/api/admin/storage/prune' && request.method === 'POST') return requireAdmin(request, env, handleAdminStoragePrune);
     if (path === '/api/admin/storage/events' && request.method === 'POST') return requireAdmin(request, env, handleAdminStorageEvents);
     if (path === '/api/diag/db' && request.method === 'GET') return handleDiagDb(request, env);
+    if (path === '/api/diag/events' && request.method === 'GET') return handleDiagEvents(request, env);
+    if (path === '/api/diag/trim_images' && request.method === 'POST') return handleDiagTrimImages(request, env);
     if (path === '/api/chat/cancel' && request.method === 'POST') {
       return withAuth(request, env, async (req, env, auth) => {
         let b = {};
@@ -1067,7 +1070,7 @@ export default {
     if (path === '/api/agent/status' && request.method === 'GET') return withAuth(request, env, handleAgentStatus);
     if (path === '/api/agent/run' && request.method === 'GET') return withAuth(request, env, handleAgentRunInfo);
     if (path === '/api/version' && request.method === 'GET') {
-      return json({ build: '2026-12-06-1435' });
+      return json({ build: '2026-12-06-1440' });
     }
     if (path === '/api/models' && request.method === 'GET') return handleModels(request, env);
     if (path === '/api/diag/tools' && request.method === 'GET') return handleDiagTools(request, env);
@@ -1947,10 +1950,22 @@ function stripStateImages(messages) {
   }).filter(Boolean);
 }
 
+// 截图（以及工具输出里内联的图）一律不落库。一张 1280×720 的 PNG base64 就是 0.5–1.7 MB，
+// 一次长任务几十张就能吃掉上百兆，而这些图对回放没有任何价值。
+const KEEP_SHOT_EVENTS = 0;
+function stripInlineBase64(text) {
+  return String(text || '').replace(/data:image\/[a-z0-9.+-]+;base64,[A-Za-z0-9+/=]+/gi, '（图片数据不保存）');
+}
 async function appendAgentEvent(env, runId, seq, obj) {
   try {
+    let payload = obj;
+    if (payload && payload.image && payload.image.data) {
+      payload = { ...payload, image: { ...payload.image, data: undefined, dropped: true } };
+    }
+    let data = JSON.stringify(payload);
+    if (data.indexOf('base64,') !== -1) data = stripInlineBase64(data);
     await env.DB.prepare('INSERT OR REPLACE INTO agent_events (run_id, seq, data, created_at) VALUES (?, ?, ?, ?)')
-      .bind(runId, seq, JSON.stringify(obj), Date.now()).run();
+      .bind(runId, seq, data, Date.now()).run();
   } catch (e) {
     console.log(`[workflow-event] write failed: ${(e && e.message) || e}`);
   }
@@ -4229,6 +4244,46 @@ async function handleAdminStoragePrune(request, env) {
   await purgeIfNeeded(env, true);
   const after = await dbStats(env);
   return json({ before, after }, 200, request, env);
+}
+
+async function handleDiagTrimImages(request, env) {
+  const token = request.headers.get('x-diag-token') || '';
+  if (!env.DIAG_TOKEN || token !== env.DIAG_TOKEN) return json({ error: 'forbidden' }, 403, request, env);
+  const before = await dbStats(env);
+  let trimmed = 0;
+  try {
+    const { results } = await env.DB.prepare(`SELECT run_id, seq, CASE WHEN json_extract(data,'$.image') IS NOT NULL THEN 'img' ELSE 'text' END AS kind
+        FROM agent_events WHERE json_extract(data,'$.image.data') IS NOT NULL OR data LIKE '%base64,%'`).all();
+    const rows = results || [];
+    for (let i = 0; i < rows.length; i += 40) {
+      const chunk = rows.slice(i, i + 40);
+      const stmts = chunk.map((r) => (r.kind === 'img'
+        ? env.DB.prepare(`UPDATE agent_events SET data = '{"image":{"dropped":true}}' WHERE run_id = ? AND seq = ?`).bind(r.run_id, r.seq)
+        : env.DB.prepare(`UPDATE agent_events SET data = json_set(data, '$.result', '（图片数据不保存）') WHERE run_id = ? AND seq = ?`).bind(r.run_id, r.seq)));
+      if (stmts.length) { await env.DB.batch(stmts); trimmed += stmts.length; }
+    }
+  } catch (e) { return json({ error: String((e && e.message) || e), trimmed }, 500, request, env); }
+  await syncStorageStat(env);
+  return json({ trimmed, before, after: await dbStats(env) }, 200, request, env);
+}
+
+async function handleDiagEvents(request, env) {
+  const token = request.headers.get('x-diag-token') || '';
+  if (!env.DIAG_TOKEN || token !== env.DIAG_TOKEN) return json({ error: 'forbidden' }, 403, request, env);
+  const kinds = ['delta', 'reasoning', 'image', 'toolDone', 'tool', 'ping', 'status', 'done', 'invocation', 'yield', 'error', 'durableWait', 'durableWaitDone'];
+  const parts = kinds.map((k) => `COALESCE(SUM(CASE WHEN json_extract(data,'$.${k}') IS NOT NULL THEN LENGTH(data) ELSE 0 END),0) AS b_${k}, SUM(CASE WHEN json_extract(data,'$.${k}') IS NOT NULL THEN 1 ELSE 0 END) AS n_${k}`);
+  let row = null;
+  try {
+    row = await env.DB.prepare(`SELECT COUNT(*) AS n, COALESCE(SUM(LENGTH(data)),0) AS bytes, ${parts.join(', ')} FROM agent_events`).first();
+  } catch (e) { return json({ error: String((e && e.message) || e) }, 500, request, env); }
+  const byKind = kinds.map((k) => ({ kind: k, bytes: Number(row['b_' + k] || 0), n: Number(row['n_' + k] || 0) }))
+    .filter((x) => x.n > 0).sort((a, b) => b.bytes - a.bytes);
+  let top = [];
+  try {
+    const t = await env.DB.prepare("SELECT run_id, seq, LENGTH(data) AS len, substr(data,1,120) AS head FROM agent_events ORDER BY len DESC LIMIT 8").all();
+    top = (t.results || []).map((x) => ({ run: x.run_id, seq: x.seq, len: x.len, head: String(x.head || '').replace(/\s+/g, ' ') }));
+  } catch (e) {}
+  return json({ total: { n: Number(row.n || 0), bytes: Number(row.bytes || 0) }, by_kind: byKind, top }, 200, request, env);
 }
 
 async function handleDiagDb(request, env) {
