@@ -559,6 +559,7 @@ export class AgentWorkflow extends WorkflowEntrypoint {
     __fetchCount = 0; // 每次 invocation 重新计数
     clickTrace = [];
     const runId = String((event.payload && event.payload.runId) || '');
+    const owner = String((event.payload && event.payload.owner) || '');
     if (!runId) return { ok: false, reason: 'missing runId' };
 
     const loaded = await step.do('load-state', async () => {
@@ -568,7 +569,16 @@ export class AgentWorkflow extends WorkflowEntrypoint {
       if (row.status === 'canceled') return { canceled: true };
       // 已经收尾过的 run 被再次拉起（重试 / 重复回调）：直接退出，不要再跑一轮工具。
       if (row.status === 'done') return { skipped: 'already_done' };
-      await env.DB.prepare('UPDATE agent_runs SET status = ?, updated_at = ? WHERE id = ?').bind('running', Date.now(), runId).run();
+      const now = Date.now();
+      const alive = row.status === 'running' && (now - Number(row.updated_at || 0)) < RUN_LEASE_MS;
+      const mine = !!owner && row.owner === owner;
+      // 有人在跑、且租约没过期、又不是我自己：这次实例是重复拉起的，直接退出。
+      if (alive && !mine) return { skipped: 'active_elsewhere' };
+      const claim = await env.DB.prepare(`UPDATE agent_runs SET status = 'running', owner = ?, updated_at = ?
+        WHERE id = ? AND (status <> 'running' OR updated_at <= ? OR owner = ?)`)
+        .bind(owner || row.owner || '', now, runId, now - RUN_LEASE_MS, owner || '').run();
+      const changed = Number((claim.meta && (claim.meta.changes || claim.meta.changed_rows)) || 0);
+      if (!changed) return { skipped: 'race_lost' };
       return { canceled: false, state: JSON.parse(row.state || '{}') };
     });
     if (loaded.canceled) return { ok: false, canceled: true };
@@ -629,8 +639,18 @@ export class AgentWorkflow extends WorkflowEntrypoint {
       return status === 'canceled';
     };
 
+    // 每 15 秒最多写一次，避免把 subrequest 配额耗在心跳上。
+    let lastBeatAt = 0;
+    const beat = async () => {
+      const t = Date.now();
+      if (t - lastBeatAt < 15000) return true;
+      lastBeatAt = t;
+      return touchRun(env, runId, owner);
+    };
+
     try {
       for (let round = 0; round < maxRounds; round++) {
+        if (!(await beat())) throw new Error('run_taken_over');
         if (await checkCanceled()) {
           await emit({ error: '请求已取消' });
           await emit({ done: true });
@@ -776,6 +796,7 @@ export class AgentWorkflow extends WorkflowEntrypoint {
 
         let skippedByYield = false;
         for (let i = 0; i < toolCalls.length; i++) {
+          if (!(await beat())) throw new Error('run_taken_over');
           const call = toolCalls[i];
           const parsed = normalizeToolCall(activeTools, call.function && call.function.name, call.function && call.function.arguments);
           const name = parsed.name;
@@ -930,6 +951,8 @@ export class AgentWorkflow extends WorkflowEntrypoint {
       throw new Error(`超过单次工作流最大轮次 ${maxRounds}`);
     } catch (e) {
       const msg = (e && e.message) || String(e);
+      // 租约已经被别的实例拿走：这里什么都不能写，否则会把正在跑的那次标成 error。
+      if (msg === 'run_taken_over') return { ok: false, superseded: 'run_taken_over' };
       await emit({ error: msg });
       await emit({ done: true });
       await finishRun(env, runId, 'error');
@@ -1003,7 +1026,7 @@ export default {
     if (path === '/api/agent/status' && request.method === 'GET') return withAuth(request, env, handleAgentStatus);
     if (path === '/api/agent/run' && request.method === 'GET') return withAuth(request, env, handleAgentRunInfo);
     if (path === '/api/version' && request.method === 'GET') {
-      return json({ build: '2026-12-06-1040' });
+      return json({ build: '2026-12-06-1055' });
     }
     if (path === '/api/models' && request.method === 'GET') return handleModels(request, env);
     if (path === '/api/diag/tools' && request.method === 'GET') return handleDiagTools(request, env);
@@ -1013,6 +1036,7 @@ export default {
     if (path === '/api/diag/recent' && request.method === 'GET') return handleDiagRecent(request, env);
     if (path === '/api/diag/count' && request.method === 'GET') return handleDiagCount(request, env);
     if (path === '/api/diag/runs' && request.method === 'GET') return handleDiagRuns(request, env);
+    if (path === '/api/diag/drop_session' && request.method === 'POST') return handleDiagDropSession(request, env);
     if (path === '/api/diag/prompt' && request.method === 'GET') return handleDiagPrompt(request, env);
     if (path === '/api/sessions' && request.method === 'GET') return withAuth(request, env, handleGetSessions);
     if (path === '/api/sessions' && request.method === 'POST') return withAuth(request, env, handleCreateSession);
@@ -1593,6 +1617,9 @@ async function ensureInstaboxLease(env, trigger) {
 /* ==================== 持久等待的运行状态 ==================== */
 let agentRunTableReady = false;
 let lastAgentEventCleanupAt = 0;
+// 同一个 run 只允许一个实例在跑：agent_runs.owner 是实例租约。
+// updated_at 超过 RUN_LEASE_MS 没被心跳刷新，视为上一个实例已经死了，允许接管。
+const RUN_LEASE_MS = 180000;
 async function ensureAgentRunTable(env) {
   if (agentRunTableReady) return;
   await env.DB.prepare(`CREATE TABLE IF NOT EXISTS agent_runs (
@@ -1602,8 +1629,10 @@ async function ensureAgentRunTable(env) {
     state TEXT,
     wake_at INTEGER,
     created_at INTEGER,
-    updated_at INTEGER
+    updated_at INTEGER,
+    owner TEXT
   )`).run();
+  try { await env.DB.prepare('ALTER TABLE agent_runs ADD COLUMN owner TEXT').run(); } catch (e) {}
   await env.DB.prepare(`CREATE TABLE IF NOT EXISTS agent_events (
     run_id TEXT NOT NULL,
     seq INTEGER NOT NULL,
@@ -1678,10 +1707,15 @@ async function getRunStatus(env, runId) {
 async function createWorkflowRun(env, runId, sessionId, stateObj) {
   await ensureAgentRunTable(env);
   const now = Date.now();
-  await env.DB.prepare(`INSERT OR REPLACE INTO agent_runs
-    (id, session_id, status, state, wake_at, created_at, updated_at)
-    VALUES (?, ?, 'queued', ?, NULL, ?, ?)`)
-    .bind(runId, sessionId, JSON.stringify(stateObj), now, now).run();
+  const owner = crypto.randomUUID();
+  // UPSERT 而不是 INSERT OR REPLACE：REPLACE 会整行删了重插，把 message_id 冲掉。
+  await env.DB.prepare(`INSERT INTO agent_runs
+    (id, session_id, status, state, wake_at, created_at, updated_at, owner)
+    VALUES (?, ?, 'queued', ?, NULL, ?, ?, ?)
+    ON CONFLICT(id) DO UPDATE SET status = 'queued', state = excluded.state,
+      updated_at = excluded.updated_at, owner = excluded.owner`)
+    .bind(runId, sessionId, JSON.stringify(stateObj), now, now, owner).run();
+  return owner;
 }
 
 async function streamWorkflowRun(runId, env) {
@@ -1747,16 +1781,29 @@ async function streamWorkflowRun(runId, env) {
 async function saveRunState(env, runId, sessionId, stateObj) {
   await ensureAgentRunTable(env);
   const now = Date.now();
-  await env.DB.prepare(`INSERT OR REPLACE INTO agent_runs
-    (id, session_id, status, state, wake_at, created_at, updated_at)
-    VALUES (?, ?, 'waiting', ?, ?, ?, ?)`)
+  await env.DB.prepare(`INSERT INTO agent_runs
+    (id, session_id, status, state, wake_at, created_at, updated_at, owner)
+    VALUES (?, ?, 'waiting', ?, ?, ?, ?, NULL)
+    ON CONFLICT(id) DO UPDATE SET status = 'waiting', state = excluded.state,
+      wake_at = excluded.wake_at, updated_at = excluded.updated_at, owner = NULL`)
     .bind(runId, sessionId, JSON.stringify(stateObj), now, now, now).run();
 }
 
+// 抢占等待中的 run：成功返回本次执行的 owner（租约票据），失败返回 null。
 async function claimRun(env, runId) {
-  const res = await env.DB.prepare(`UPDATE agent_runs SET status = 'running', updated_at = ?
-    WHERE id = ? AND status = 'waiting'`).bind(Date.now(), runId).run();
-  return Number((res.meta && (res.meta.changes || res.meta.changed_rows)) || 0) > 0;
+  const owner = crypto.randomUUID();
+  const res = await env.DB.prepare(`UPDATE agent_runs SET status = 'running', owner = ?, updated_at = ?
+    WHERE id = ? AND status = 'waiting'`).bind(owner, Date.now(), runId).run();
+  return Number((res.meta && (res.meta.changes || res.meta.changed_rows)) || 0) > 0 ? owner : null;
+}
+
+// 心跳：续租约，顺带确认自己还持有它（被接管会返回 false）。
+async function touchRun(env, runId, owner) {
+  try {
+    const res = await env.DB.prepare(`UPDATE agent_runs SET updated_at = ?
+      WHERE id = ? AND (owner = ? OR owner IS NULL)`).bind(Date.now(), runId, owner || '').run();
+    return Number((res.meta && (res.meta.changes || res.meta.changed_rows)) || 0) > 0;
+  } catch (e) { return true; }
 }
 
 async function finishRun(env, runId, status) {
@@ -1851,15 +1898,15 @@ async function handleAgentResume(request, env, ctx) {
   const row = await env.DB.prepare('SELECT * FROM agent_runs WHERE id = ?').bind(runId).first();
   if (!row) return json({ ok: true, skipped: 'not_found' }, 200, request, env);
   if (row.status !== 'waiting') return json({ ok: true, skipped: `status_${row.status}` }, 200, request, env);
-  const won = await claimRun(env, runId);
-  if (!won) return json({ ok: true, skipped: 'claimed' }, 200, request, env);
+  const leaseOwner = await claimRun(env, runId);
+  if (!leaseOwner) return json({ ok: true, skipped: 'claimed' }, 200, request, env);
 
   // 恢复 = 起一个新的 AgentWorkflow 实例继续跑。
   // 不能在 HTTP 请求里内联跑 runAgent：那样会吃满这一个请求的 subrequest 配额，
   // 而且工具事件不落库、进度无法观测，等于把长任务塞回一个 30 秒的请求里。
   if (env.AGENT_WORKFLOW) {
     try {
-      await env.AGENT_WORKFLOW.create({ params: { runId } });
+      await env.AGENT_WORKFLOW.create({ params: { runId, owner: leaseOwner } });
       return json({ ok: true, run_id: runId, restarted: 'workflow' }, 200, request, env);
     } catch (e) {
       await finishRun(env, runId, 'error');
@@ -1990,12 +2037,12 @@ async function handleChat(request, env, auth, ctx) {
     let sysMsg = AGENT_SYSTEM_PROMPT + '\n\n' + buildToolCatalog(searchEnabled ? [...AGENT_TOOLS, ...SEARCH_TOOLS] : AGENT_TOOLS);
     const wfMessages = [{ role: 'system', content: sysMsg }, ...trimHistoryImages(cleanHistory)];
     const runId = crypto.randomUUID();
-    await createWorkflowRun(env, runId, sessionId, {
+    const runOwner = await createWorkflowRun(env, runId, sessionId, {
       v: 1, runId, sessionId, model, searchEnabled, agentMode: true,
       messages: wfMessages, acc: '', rAcc: '', tCalls: [], timeline: [],
     });
     try {
-      await env.AGENT_WORKFLOW.create({ params: { runId } });
+      await env.AGENT_WORKFLOW.create({ params: { runId, owner: runOwner } });
     } catch (e) {
       await finishRun(env, runId, 'error');
       return json({ error: `Workflow 启动失败：${(e && e.message) || e}` }, 500, request, env);
@@ -2070,8 +2117,8 @@ async function handleChat(request, env, auth, ctx) {
         signal.addEventListener('abort', onAbort, { once: true });
       });
 
-      const won = await claimRun(env, runId);
-      if (!won) throw new RunSuperseded();
+      const leaseOwner2 = await claimRun(env, runId);
+      if (!leaseOwner2) throw new RunSuperseded();
       emit({ durableWaitDone: { runId } });
     };
 
@@ -3381,11 +3428,11 @@ async function handleDiagAgent(request, env) {
   await insertMessage(env, sessionId, 'user', prompt, null);
   const messages = [{ role: 'system', content: AGENT_SYSTEM_PROMPT + '\n\n' + buildToolCatalog([...AGENT_TOOLS, ...SEARCH_TOOLS]) }, { role: 'user', content: prompt }];
   const runId = crypto.randomUUID();
-  await createWorkflowRun(env, runId, sessionId, {
+  const diagOwner = await createWorkflowRun(env, runId, sessionId, {
     v: 1, runId, sessionId, model: env.AI_MODEL, searchEnabled: false, agentMode: true,
     messages, acc: '', rAcc: '', tCalls: [], timeline: [],
   });
-  await env.AGENT_WORKFLOW.create({ params: { runId } });
+  await env.AGENT_WORKFLOW.create({ params: { runId, owner: diagOwner } });
   return json({ runId, sessionId }, 200, request, env);
 }
 
@@ -3425,6 +3472,23 @@ async function handleDiagLast(request, env) {
 // 调试用：最近落库的消息（只给长度和时间，不吐正文），用来确认“到底有没有写进去”。
 
 
+// 只允许删诊断会话（s_diag_ 前缀）：测试数据自己收拾，绝不给运维接口删真实会话的能力。
+async function handleDiagDropSession(request, env) {
+  const token = request.headers.get('x-diag-token') || '';
+  if (!env.DIAG_TOKEN || token !== env.DIAG_TOKEN) return json({ error: 'forbidden' }, 403, request, env);
+  let body = {};
+  try { body = await request.json(); } catch (e) {}
+  const sid = String((body && body.session_id) || '');
+  if (!sid.startsWith('s_diag_')) return json({ error: 'only diag sessions can be dropped' }, 400, request, env);
+  const before = await env.DB.prepare('SELECT COUNT(*) AS n, COALESCE(SUM(size_bytes),0) AS bytes FROM messages WHERE session_id = ?').bind(sid).first();
+  await env.DB.prepare('DELETE FROM messages WHERE session_id = ?').bind(sid).run();
+  await env.DB.prepare('UPDATE storage_stats SET total_bytes = MAX(0, total_bytes - ?) WHERE id = 1').bind(Number(before && before.bytes) || 0).run();
+  try { await env.DB.prepare('DELETE FROM sessions WHERE id = ?').bind(sid).run(); } catch (e) {}
+  try { await env.DB.prepare('DELETE FROM agent_events WHERE run_id IN (SELECT id FROM agent_runs WHERE session_id = ?)').bind(sid).run(); } catch (e) {}
+  try { await env.DB.prepare('DELETE FROM agent_runs WHERE session_id = ?').bind(sid).run(); } catch (e) {}
+  return json({ dropped: before }, 200, request, env);
+}
+
 async function handleDiagRuns(request, env) {
   const token = request.headers.get('x-diag-token') || '';
   if (!env.DIAG_TOKEN || token !== env.DIAG_TOKEN) return json({ error: 'forbidden' }, 403, request, env);
@@ -3433,8 +3497,8 @@ async function handleDiagRuns(request, env) {
   const limit = Math.min(30, Number(u.searchParams.get('limit') || 8) || 8);
   await ensureAgentRunTable(env);
   const sql = sid
-    ? 'SELECT id, session_id, status, created_at, updated_at FROM agent_runs WHERE session_id = ? ORDER BY updated_at DESC LIMIT ?'
-    : 'SELECT id, session_id, status, created_at, updated_at FROM agent_runs ORDER BY updated_at DESC LIMIT ?';
+    ? 'SELECT id, session_id, status, created_at, updated_at, owner, message_id FROM agent_runs WHERE session_id = ? ORDER BY updated_at DESC LIMIT ?'
+    : 'SELECT id, session_id, status, created_at, updated_at, owner, message_id FROM agent_runs ORDER BY updated_at DESC LIMIT ?';
   const stmt = env.DB.prepare(sql);
   const { results } = sid ? await stmt.bind(sid, limit).all() : await stmt.bind(limit).all();
   const last = await env.DB.prepare("SELECT id, role, created_at FROM messages WHERE session_id = ? ORDER BY id DESC LIMIT 1")
