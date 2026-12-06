@@ -1087,7 +1087,7 @@ export default {
     if (path === '/api/agent/shot' && request.method === 'GET') return withAuth(request, env, handleAgentShot);
     if (path === '/api/agent/run' && request.method === 'GET') return withAuth(request, env, handleAgentRunInfo);
     if (path === '/api/version' && request.method === 'GET') {
-      return json({ build: '2026-12-06-1491' });
+      return json({ build: '2026-12-06-1492' });
     }
     if (path === '/api/models' && request.method === 'GET') return handleModels(request, env);
     if (path === '/api/diag/tools' && request.method === 'GET') return handleDiagTools(request, env);
@@ -2173,11 +2173,36 @@ async function handleAgentEvents(request, env, auth) {
   try {
     await ensureAgentRunTable(env);
     const { results } = await env.DB.prepare(
-      'SELECT seq, data FROM agent_events WHERE run_id = ? AND seq > ? ORDER BY seq ASC LIMIT 120'
+      'SELECT seq, data, created_at FROM agent_events WHERE run_id = ? AND seq > ? ORDER BY seq ASC LIMIT 120'
     ).bind(runId, after).all();
     const row = await env.DB.prepare('SELECT status FROM agent_runs WHERE id = ?').bind(runId).first();
+    // 截图只在「运行中 → 跑完 60 秒内」这一段存活：前端拿到就成了浏览器里的 Blob，
+    // 库里的图随后立刻删掉，事件表只留文字。没人来读就交给 10 分钟的事件清理兜底。
+    const finished = row && /^(done|error)$/.test(String(row.status || ''));
+    const now = Date.now();
+    const keep = [];
+    const kill = [];
+    (results || []).forEach((r) => {
+      let d = String(r.data || '');
+      if (finished && d.indexOf('"image"') !== -1 && now - Number(r.created_at || 0) > 60000) {
+        try {
+          const o = JSON.parse(d);
+          if (o && o.image) {
+            if (!o.image.shot) { kill.push(Number(r.seq) || 0); return; }
+            d = JSON.stringify({ image: Object.assign({}, o.image, { data: undefined, dropped: true }) });
+          }
+        } catch (e) {}
+      }
+      keep.push({ seq: Number(r.seq) || 0, data: d });
+    });
+    if (kill.length) {
+      try {
+        await env.DB.prepare(`DELETE FROM agent_events WHERE run_id = ? AND seq IN (${kill.map(() => '?').join(',')})`)
+          .bind(runId, ...kill).run();
+      } catch (e) {}
+    }
     return json({
-      events: (results || []).map(r => ({ seq: Number(r.seq) || 0, data: String(r.data || '') })),
+      events: keep,
       status: row ? String(row.status || '') : 'unknown',
     }, 200, request, env);
   } catch (e) {
@@ -4650,8 +4675,8 @@ async function syncStorageStat(env) {
 const SHOT_TTL_MS = 60 * 60 * 1000;
 const SHOT_MAX = 1600000;
 // 界面缩略图：JPEG 压过的小图直接跟着 image 事件走，跨机房也能立刻显示（Cache 只在单个数据中心有效）
-const SHOT_UI_MAX_B64 = 400 * 1024;
-const SHOT_UI_PER_RUN = 10;
+const SHOT_UI_MAX_B64 = 300 * 1024;
+const SHOT_UI_PER_RUN = 6;
 const shotUiCount = new Map();
 const SHOT_CACHE_BASE = 'https://shot.yaonet.internal/';
 const shotMem = new Map();   // isolate 内存，最快的一档
