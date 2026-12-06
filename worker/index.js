@@ -1054,7 +1054,7 @@ export default {
     if (path === '/api/agent/status' && request.method === 'GET') return withAuth(request, env, handleAgentStatus);
     if (path === '/api/agent/run' && request.method === 'GET') return withAuth(request, env, handleAgentRunInfo);
     if (path === '/api/version' && request.method === 'GET') {
-      return json({ build: '2026-12-06-1405' });
+      return json({ build: '2026-12-06-1410' });
     }
     if (path === '/api/models' && request.method === 'GET') return handleModels(request, env);
     if (path === '/api/diag/tools' && request.method === 'GET') return handleDiagTools(request, env);
@@ -1531,45 +1531,49 @@ async function pumpEdgeWs({ ws, text, voice, rate, writer, signal, timeoutMs = 6
 // （旧代码里的 POST /machines/{id}/extend 是 404 route not found，一直静默失败）
 const IB_BASE = 'https://api.instabox.sh/v1';
 const IB_LEASE_TTL_DEFAULT = 3600;      // 秒，官方上限；事件驱动下留足 1 小时空闲容忍
-const IB_LEASE_MIN_GAP_MS = 5 * 60 * 1000; // 同一 isolate 内 5 分钟内不重复续
-let ibLeaseAt = 0;                      // 上次成功续租时间（isolate 级）
-let ibLeaseFailAt = 0;                  // 上次失败时间（失败后退避 60 秒）
-let ibLeaseTask = null;                 // 进行中的续租任务（合并并发）
+const IB_LEASE_MIN_GAP_MS = 5 * 60 * 1000; // 同一台机器 5 分钟内不重复续
+const IB_LEASE_NAME = 'keepalive';
 
-function ibClampTtl(v) {
-  const n = parseInt(v, 10);
-  return Number.isFinite(n) && n >= 30 && n <= 3600 ? n : IB_LEASE_TTL_DEFAULT;
+// 续租状态按「机器 + key」分槽。以前是 isolate 级单例，所有人共用一台机器的假设；
+// 现在一人一台，A 的续租不能把 B 的节流掉，否则 B 的机器会自己冷却。
+const ibLeaseState = new Map();
+function ibLeaseSlot(id) {
+  let s = ibLeaseState.get(id);
+  if (!s) { s = { at: 0, failAt: 0, task: null }; ibLeaseState.set(id, s); }
+  return s;
 }
 
 async function ibFetch(url, opts, timeoutMs = 9000) {
   return fetch(url, { ...opts, signal: AbortSignal.timeout(timeoutMs) });
 }
 
-// 续租一次；409 not_running 时先 resume 再续；404/405 才回落到旧的 extend
-async function ensureInstaboxLease(env, trigger) {
-  const key = String((env && env.INSTABOX_API_KEY) || '').trim();
+// 续租一次。只认调用方传进来的 box（用户自己的 key + 机器），不再读任何环境变量。
+async function ensureInstaboxLease(env, trigger, box) {
+  const key = String((box && box.key) || '').trim();
   if (!key) return { ok: false, reason: 'no_key' };
+  const mid0 = String((box && box.machine) || '').trim();
+  const slot = ibLeaseSlot(mid0 || ('k:' + key.slice(-8)));
 
   const now = Date.now();
-  if (now - ibLeaseAt < IB_LEASE_MIN_GAP_MS) {
-    return { ok: true, cached: true, next_in_ms: IB_LEASE_MIN_GAP_MS - (now - ibLeaseAt) };
+  if (now - slot.at < IB_LEASE_MIN_GAP_MS) {
+    return { ok: true, cached: true, next_in_ms: IB_LEASE_MIN_GAP_MS - (now - slot.at) };
   }
-  if (ibLeaseTask) return ibLeaseTask;
+  if (slot.task) return slot.task;
   // 失败退避：冷却期/无权限时别每条消息都去撞接口
-  if (!ibLeaseAt && Date.now() - ibLeaseFailAt < 60 * 1000) {
+  if (!slot.at && Date.now() - slot.failAt < 60 * 1000) {
     return { ok: false, reason: 'backoff' };
   }
 
-  ibLeaseTask = (async () => {
-    const leaseName = String((env && env.INSTABOX_LEASE) || '').trim() || 'keepalive';
-    const ttl = ibClampTtl(env && env.INSTABOX_LEASE_TTL);
+  slot.task = (async () => {
+    const leaseName = IB_LEASE_NAME;
+    const ttl = IB_LEASE_TTL_DEFAULT;
     const headers = {
       'X-API-Key': key,
       'Content-Type': 'application/json',
       'User-Agent': 'yaonet-ai-worker/1.0',
     };
 
-    let mid = String((env && env.INSTABOX_MACHINE_ID) || '').trim();
+    let mid = mid0;
     if (!mid) {
       try {
         const r = await ibFetch(`${IB_BASE}/machines`, { headers });
@@ -1614,7 +1618,7 @@ async function ensureInstaboxLease(env, trigger) {
       }
 
       if (r.ok) {
-        ibLeaseAt = Date.now();
+        slot.at = Date.now();
         console.log(`[instabox] lease ok machine=${mid} lease=${leaseName} ttl=${ttl} trigger=${trigger || '-'}`);
         return { ok: true, via: 'lease', status: r.status, trigger: trigger || '', machine: mid, lease: leaseName, ttl };
       }
@@ -1625,22 +1629,22 @@ async function ensureInstaboxLease(env, trigger) {
         });
         const etext = await ext.text().catch(() => '');
         if (ext.ok) {
-          ibLeaseAt = Date.now();
+          slot.at = Date.now();
           return { ok: true, via: 'extend', status: ext.status, machine: mid };
         }
         return { ok: false, status: ext.status, body: etext.slice(0, 160) };
       }
 
-      ibLeaseFailAt = Date.now();
+      slot.failAt = Date.now();
       console.log(`[instabox] lease fail machine=${mid} status=${r.status} body=${r.text.slice(0, 120)}`);
       return { ok: false, status: r.status, body: r.text.slice(0, 160) };
     } catch (e) {
-      ibLeaseFailAt = Date.now();
+      slot.failAt = Date.now();
       return { ok: false, reason: (e && e.message) || String(e) };
     }
-  })().finally(() => { ibLeaseTask = null; });
+  })().finally(() => { slot.task = null; });
 
-  return ibLeaseTask;
+  return slot.task;
 }
 
 /* ==================== 用户体系 ==================== */
@@ -2288,13 +2292,14 @@ async function handleChat(request, env, auth, ctx) {
   const userText = extractText(lastUser.content);
   const userImages = extractImages(lastUser.content);
 
-  if (agentMode && !env.INSTABOX_API_KEY && !ownBox) {
-    return json({ error: 'client_offline' }, 503, request, env);
+  // 沙箱只认用户自己填的凭据，没有就没有 Agent
+  if (agentMode && !ownBox) {
+    return json({ error: 'client_offline', hint: '还没有配置你自己的 InstaBox，去「账户」里填 Key 和机器 ID' }, 503, request, env);
   }
 
   // 事件驱动续租：只要有人发起对话就把租约续上，内部 5 分钟节流；失败不影响回复
-  if (env.INSTABOX_API_KEY) {
-    const leaseTask = ensureInstaboxLease(env, 'chat').catch(() => {});
+  if (ownBox) {
+    const leaseTask = ensureInstaboxLease(env, 'chat', ownBox).catch(() => {});
     if (ctx && typeof ctx.waitUntil === 'function') ctx.waitUntil(leaseTask);
   }
 
@@ -2862,12 +2867,13 @@ function shotWithImage(shot, prefix) {
 
 /* ==================== InstaBox 对接 ==================== */
 async function executeInstaBoxTool(env, name, args, signal, box) {
-  // box 存在就用用户自己的 key/机器，互不共享
-  const apiKey = (box && box.key) || env.INSTABOX_API_KEY;
+  // 只认用户自己的 key/机器，环境变量这条路已经彻底断开
+  const apiKey = String((box && box.key) || '').trim();
+  if (!apiKey) throw new Error('还没有配置你自己的 InstaBox，去「账户」里填 Key 和机器 ID');
   const headers = { 'Authorization': `Bearer ${apiKey}`, 'Content-Type': 'application/json' };
   const baseUrl = 'https://api.instabox.sh/v1';
 
-  let machineId = (box && box.machine) || env.INSTABOX_MACHINE_ID;
+  let machineId = String((box && box.machine) || '').trim();
   if (!machineId) {
     try {
       const listRes = await fetch(`${baseUrl}/machines`, { headers, signal });
@@ -2883,12 +2889,11 @@ async function executeInstaBoxTool(env, name, args, signal, box) {
       throw new Error(`获取机器列表失败：${e.message}`);
     }
   }
-  if (!machineId) throw new Error('未找到机器，请配置 INSTABOX_MACHINE_ID');
+  if (!machineId) throw new Error('没找到可用机器：去「账户」里填一下机器 ID');
 
   // 续租：与「提问即续租」共用同一套逻辑（5 分钟节流）；机器在冷却期时给出可读提示
   try {
-    const leaseEnv = (box && box.key) ? { ...env, INSTABOX_API_KEY: box.key, INSTABOX_MACHINE_ID: box.machine || env.INSTABOX_MACHINE_ID } : env;
-    const lease = await ensureInstaboxLease(leaseEnv, 'tool');
+    const lease = await ensureInstaboxLease(env, 'tool', box);
     if (lease && lease.ok === false && /cooldown/i.test(String(lease.body || lease.reason || ''))) {
       throw new Error('InstaBox 机器刚被挂起，正在 10 分钟冷却期，暂时无法执行工具；稍后会自动恢复。');
     }
@@ -3778,10 +3783,9 @@ async function handleMe(request, env, auth) {
   // 凭据来源：own = 用户自己填的，env = 平台环境变量提供的默认，none = 都没有。
   // 面板必须把这个说清楚，否则管理员明明在跑平台沙箱，页面上却是两个空框。
   const envAi = String(env.AI_API_KEY || '').trim();
-  const envIb = String(env.INSTABOX_API_KEY || '').trim();
-  const envIbMachine = String(env.INSTABOX_MACHINE_ID || '').trim();
+  // 模型仍可以走平台默认（平台 key）；沙箱不行，必须每个用户自己填
   const aiSource = aiKey ? 'own' : (envAi ? 'env' : 'none');
-  const ibSource = ibKey ? 'own' : (envIb ? 'env' : 'none');
+  const ibSource = ibKey ? 'own' : 'none';
   return json({
     username: u.username, role: u.role, status: u.status,
     quota: Number(u.quota_tokens || 0),
@@ -3801,8 +3805,6 @@ async function handleMe(request, env, auth) {
     ib: {
       has: !!ibKey, tail: tailOf(ibKey), machine: u.ib_machine || '',
       source: ibSource,
-      env_tail: isAdmin && ibSource === 'env' ? tailOf(envIb) : '',
-      env_machine: isAdmin && ibSource === 'env' ? envIbMachine : '',
     },
   }, 200, request, env);
 }

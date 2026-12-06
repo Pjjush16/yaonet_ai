@@ -18,15 +18,12 @@ Agent 的 `shell`、`read_file`、`write_file`、`computer`、`take_screenshot` 
 
 ## 二、拿到两个凭据
 
-1. **API Key**：登录 InstaBox 面板，在 API Keys / Secrets 里创建，填到 Worker 的 `INSTABOX_API_KEY`。
-2. **Machine ID**：机器列表里那台机器，或者登录进去看 `~/MACHINE.md` 第一张表里的 `Machine ID`，填到 `INSTABOX_MACHINE_ID`。
+1. **API Key**：登录 InstaBox 面板，在 API Keys / Secrets 里创建（`ibk_...`）。
+2. **Machine ID**：机器列表里那台机器，或者登录进去看 `~/MACHINE.md` 第一张表里的 `Machine ID`（`m_...`）。
 
-两个都配好，Agent 才会出现沙箱类工具；缺一个就退化成纯聊天。
+拿到之后不用碰环境变量，直接去 YAONET 网页：登录 → 左侧「账户」→「自己的 InstaBox」→ 填 Key 和机器 ID → 保存，立即生效，不用重新部署。
 
-```bash
-wrangler secret put INSTABOX_API_KEY
-# INSTABOX_MACHINE_ID 写在 wrangler.toml 的 [vars] 里就行
-```
+**一人一台，各填各的**：每个用户在页面里存自己的凭据（AES-GCM 加密进 `users` 表），A 的机器 B 用不了。管理员也一样，得给自己填一份。没填的人点 Agent 会被直接提示去填。
 
 ## 三、装依赖与工具
 
@@ -88,7 +85,7 @@ X 在跑但没有窗口管理器，或分辨率不对。`xdotool getactivewindow
 `sudo apt-get install -y python3-websocket`，或 `python3 -m pip install websocket-client`。
 
 **Agent 说"未找到机器"**
-`INSTABOX_MACHINE_ID` 没配或配错。注意它是机器 id（`m_...`），不是机器名。
+账户里填的机器 ID 错了。注意它是机器 id（`m_...`），不是机器名。
 
 **跑着跑着工具全失败**
 沙箱被 stop 了。InstaBox 的 stop 会结束所有进程，suspend 才保留内存。看面板状态，必要时重新 start，再跑一次 `bootstrap.sh` 把 CDP 拉起来。

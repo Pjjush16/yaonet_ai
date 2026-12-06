@@ -36,7 +36,11 @@ wrangler secret put AI_API_KEY
 wrangler secret put AUTH_SECRET
 wrangler secret put LOGIN_PASSWORD
 wrangler secret put DIAG_TOKEN          # 可选
-wrangler secret put INSTABOX_API_KEY    # 可选，Agent 沙箱
+```
+
+Agent 沙箱**不需要任何环境变量**，凭据由每个用户在网页「账户 → 自己的 InstaBox」里填，见 [INSTABOX.md](INSTABOX.md)。
+
+```bash
 ```
 
 ```bash
@@ -90,6 +94,6 @@ Pages 回滚在面板的 Deployments 里选历史版本重新发布。
 | 首页能开，接口 404 | Worker 路由没配或顺序不对 | 检查 `ai.example.com/api/*` 是否指向 `ai` |
 | 登录后立刻掉线 | `AUTH_SECRET` 变了 | 换密钥会让旧 token 全部失效，重新登录即可 |
 | 刷新后看不到历史 | D1 绑定名不是 `DB` | `wrangler.toml` 里 binding 必须是 `DB` |
-| Agent 一直提示要绑定沙箱 | 没配 `INSTABOX_API_KEY` | 不配也能用纯文本工具，别指望它执行命令 |
+| Agent 一直提示要绑定沙箱 | 该用户没在「账户」里填自己的 InstaBox | 让他在账户面板填 Key 和机器 ID，保存即生效 |
 | 页面改完还是旧的 | Pages/浏览器缓存 | 加 `?cb=` 或 purge |
 | 线上文件比本地多两行 | Cloudflare 注入 | 正常现象，用 `/api/version` 判断版本 |

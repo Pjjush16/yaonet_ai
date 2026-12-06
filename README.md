@@ -53,7 +53,7 @@
 | 语音朗读（Edge TTS，失败回退 Google） | **不用配**，开箱可用 |
 | 多用户：注册/审批/邀请码、会话按人隔离、月度额度 | **不用配**，首次启动自动建表 |
 | 用户自带模型 Key 与沙箱凭据（BYOK） | 用户自己在「账户」里填 |
-| Agent 执行命令、读写文件、操作浏览器、截图 | InstaBox 沙箱凭据 |
+| Agent 执行命令、读写文件、操作浏览器、截图 | 每个人自己的 InstaBox 凭据（页面里填） |
 | 长任务断线续跑（关掉页面也继续跑） | Workflows + `RESUME_BASE_URL` |
 | 联网搜索 | 可选。不配也能搜，配了 AnySearch 更稳 |
 
@@ -149,11 +149,7 @@ wrangler secret put AUTH_SECRET      # openssl rand -hex 32
 wrangler secret put LOGIN_PASSWORD   # 首个管理员的密码
 ```
 
-用 Agent 再加一条（没有就跳过，Agent 只会聊天不会干活）：
-
-```bash
-wrangler secret put INSTABOX_API_KEY
-```
+用 Agent 不需要在这里加任何东西——沙箱凭据在网页「账户」里填，见第 5 步。
 
 然后部署：
 
@@ -180,14 +176,16 @@ wrangler pages deploy . --project-name yaoai --branch main
 
 ### 第 5 步（可选）：准备沙箱
 
-Agent 的所有执行动作都发生在 InstaBox 沙箱里。要两台东西：**API Key** 和 **Machine ID**。
+Agent 的所有执行动作都发生在 InstaBox 沙箱里，**一人一台，凭据不写环境变量**。
 
 ```bash
 # 把 box/ 目录传到沙箱，然后在沙箱里执行
 bash box/bootstrap.sh
 ```
 
-`INSTABOX_MACHINE_ID` 写进 `wrangler.toml` 的 `[vars]`，值形如 `m_xxxx`（面板机器列表或沙箱里的 `~/MACHINE.md`）。再跑一次自检，五项全过就说明执行环境可用：
+装好之后回到网页：登录 → 左侧「账户」→「自己的 InstaBox」→ 填 API Key（`ibk_...`）和机器 ID（`m_xxxx`，在面板机器列表或沙箱的 `~/MACHINE.md` 里）→ 保存即生效。管理员也一样，得给自己填一份。
+
+在沙箱里跑一次自检，五项全过就说明执行环境可用：
 
 ```bash
 bash box/verify.sh
@@ -221,31 +219,27 @@ bash box/verify.sh
 | `DEFAULT_USER_QUOTA` | | 自助注册用户的默认月度 token 额度。`-1` 不限，`0` 不给（等管理员手动分配），正数即上限。默认 200000 | `200000` |
 | `DIAG_TOKEN` | | `/api/diag/*` 的令牌，走 `x-diag-token` 头。**不配就等于关闭**，建议保持关闭 | `openssl rand -hex 16` |
 
-### 三、Agent 沙箱
+### 三、Workflow 续跑
 
 | 变量 | 必填 | 说明 | 示例 |
 | --- | --- | --- | --- |
-| `INSTABOX_API_KEY` | 用 Agent 则 ★ | [instabox.sh](https://instabox.sh) 面板创建 | `ib_...` |
-| `INSTABOX_MACHINE_ID` | 用 Agent 则 ★ | 机器 ID，不是机器名 | `m_xxxx` |
-| `INSTABOX_LEASE` | | 租约**名字**（不是时长），默认 `keepalive`。同一台机器上多个实例想各续各的才需要改 | `keepalive` |
-| `INSTABOX_LEASE_TTL` | | 租约时长（秒），留空用默认 | `1800` |
 | `RESUME_BASE_URL` | 用长任务则 ★ | 续跑回调自己的地址，结尾不带斜杠 | `https://ai.example.com` |
 | `RESUME_TOKEN` | | 续跑内部令牌，不填回落到 `AUTH_SECRET` | 随机串 |
 
-> 没有沙箱凭据也能开 Agent 模式，只是工具会失败，等于只会聊天。
+### 四、Agent 沙箱：没有环境变量
 
-**平台默认 vs 自己的**：上面这两个变量是"平台共用的一台机器"。登录后进「账户 → 自己的 InstaBox」，页面会直接写明当前用的是哪种：管理员看得到「当前：平台默认 · `m_xxx`，来自环境变量」，普通用户只知道是平台提供，读不到 key 尾号和机器 ID。自己填了就以自己的为准，这里只当兜底。
+沙箱凭据**不走环境变量**。`INSTABOX_API_KEY`、`INSTABOX_MACHINE_ID`、`INSTABOX_LEASE`、`INSTABOX_LEASE_TTL` 这四个名字已经从代码里彻底移除，配了也不读。
 
-这样一来不会出现"管理员明明在跑平台沙箱，页面上却是两个空框"的尴尬。
+每个用户（包括管理员）自己在「账户 → 自己的 InstaBox」里填 Key 和机器 ID，AES-GCM 加密后存 `users` 表。没填的人点 Agent 会被直接提示去填，不会偷偷跑别人的机器。
 
-### 四、联网搜索（可选）
+### 五、联网搜索（可选）
 
 | 变量 | 必填 | 说明 |
 | --- | --- | --- |
 | `ANYSEARCH_KEY` | | 不填也能搜，走 Firecrawl / Bing 兜底链路，只是稳定性差 |
 | `ANYSEARCH_API_KEY` | | 历史兼容名，两者填一个即可 |
 
-### 五、绑定（不是变量，但必须写在 `wrangler.toml`）
+### 六、绑定（不是变量，但必须写在 `wrangler.toml`）
 
 | 绑定 | 类型 | 说明 |
 | --- | --- | --- |
@@ -255,7 +249,7 @@ bash box/verify.sh
 
 Workflow 不配也能聊天，只是 Agent 跑到需要等待/续跑那一步会失败。
 
-### 六、不用配的
+### 七、不用配的
 
 - **语音朗读**：内置 Edge TTS，失败回退 Google，不需要任何 key。
 - **前端接口地址**：前后端同域，前端只请求 `/api/*`，没有 `API_URL` 这种变量。
@@ -305,7 +299,6 @@ Workflow 不配也能聊天，只是 Agent 跑到需要等待/续跑那一步会
 | 面板显示 | 含义 |
 | --- | --- |
 | （当前：`…abcd` · `m_xxx`，你自己的） | 这个人自己填的，走他自己的额度/机器 |
-| （当前：平台默认 · `m_xxx`，来自环境变量） | 用的是 `[vars]` / secret 里的平台凭据 |
 | 什么都不显示 | 都没配，需要他自己填 |
 
 ## 部署后自检
@@ -343,10 +336,10 @@ curl -s -H "x-diag-token: $DIAG_TOKEN" https://ai.example.com/api/diag/prompt
 当前是 `closed` 模式。管理员在设置里切 `approval` 或 `open`，或者发一个邀请码。
 
 **Agent 一直提示要绑定 InstaBox**
-没配 `INSTABOX_API_KEY` / `INSTABOX_MACHINE_ID`，或者用户自己也没填。两个都配好并重新 `wrangler deploy` 才会出现沙箱工具。
+这个人还没在「账户 → 自己的 InstaBox」里填 Keys。沙箱不走环境变量，管理员也一样要自己填一份。
 
 **Agent 报「未找到机器」**
-`INSTABOX_MACHINE_ID` 填错。注意是 `m_...` 的机器 id，不是机器名称。
+账户里填的机器 ID 错了。注意是 `m_...` 的机器 id，不是机器名称。
 
 **Agent 能跑命令但不截图**
 `take_screenshot` 依赖沙箱的桌面环境。机器没装桌面就只能执行命令、读写文件。
