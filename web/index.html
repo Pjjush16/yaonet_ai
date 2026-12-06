@@ -4,7 +4,7 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
 <title>YAONET</title>
-<meta name="yaonet-build" content="2026-12-06-0922">
+<meta name="yaonet-build" content="2026-12-06-0926">
 <link rel="icon" href="/favicon.ico" sizes="any">
 <link rel="apple-touch-icon" href="/apple-touch-icon.png">
 <link href="https://fonts.googleapis.com/css2?family=Manrope:wght@400;500;600;700;800&display=swap" rel="stylesheet">
@@ -2838,16 +2838,14 @@ async function runStream(aiIdx, searchEnabled, agentMode) {
                 if (stepGroup) { stepGroup.el.classList.remove('running'); stepGroup = null; mdEl = newMd(); }
                 pendingThink = ''; pendingEntries = []; pendingCurThink = null;
               } else if (tl) {
-                // 普通模式：正文开始就封口。用户自己展开过的不要再折回去，
-                // 否则思考/正文交替输出时，每次展开都会被下一段正文打断。
+                // 普通模式：一条消息只用一个思考容器。正文进来把当前这一截收起来，
+                // 后面再有思考就继续写回同一个容器里（agent 模式才按步骤分段另起）。
                 tl.box.classList.remove('generating');
                 tl.title.textContent = '已深度思考 (点击展开)';
+                // 用户亲手点开过的不再自动折回去
                 if (!tl.manual && tl.box.classList.contains('open')) {
                   tl.box.classList.remove('open'); tl.header.classList.remove('open');
                 }
-                // 封口：后面的思考另起一块，不要续写进用户正在看的那一块
-                tl = null;
-                currentReasoningBlock = null;
               }
               if (!mdEl) mdEl = newMd();
               const blk = currentMessages[aiIdx].blocks;
