@@ -4,7 +4,7 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover, interactive-widget=resizes-content">
 <title>YAONET</title>
-<meta name="yaonet-build" content="2026-12-06-1410">
+<meta name="yaonet-build" content="2026-12-06-1420">
 <link rel="icon" href="/favicon.ico" sizes="any">
 <link rel="apple-touch-icon" href="/apple-touch-icon.png">
 <link href="https://fonts.googleapis.com/css2?family=Manrope:wght@400;500;600;700;800&display=swap" rel="stylesheet">
@@ -58,8 +58,12 @@
   .sidebar-item:hover .sidebar-item-del{display:block}
   .sidebar-item-del:hover{color:var(--danger);background:var(--danger-soft)}
   .sidebar-bottom{padding:12px 14px;border-top:1px solid var(--border);display:flex;justify-content:space-between;align-items:center;gap:10px;font-size:.8rem;color:var(--text-2)}
-  .sidebar-user{display:flex;align-items:center;gap:7px;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:.8rem;color:var(--text-2)}
+  .sidebar-user{display:flex;align-items:center;gap:7px;min-width:0;background:none;border:none;padding:5px 8px;margin-left:-8px;border-radius:8px;font:inherit;font-size:.8rem;color:var(--text-2);text-align:left;cursor:pointer;-webkit-tap-highlight-color:transparent}
+  .sidebar-user:hover,.sidebar-user:active{color:var(--text);background:var(--sidebar-hover)}
   .sidebar-user::before{content:"";width:6px;height:6px;flex:0 0 auto;border-radius:50%;background:#22c55e;box-shadow:0 0 0 3px rgba(34,197,94,.14)}
+  .sidebar-user-name{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
+  .sidebar-user-chev{flex:0 0 auto;opacity:.4;transition:opacity .15s ease,transform .15s ease}
+  .sidebar-user:hover .sidebar-user-chev{opacity:.85;transform:translateX(1px)}
   .sidebar-logout{background:none;border:none;color:var(--text-3);font-size:.8rem;padding:4px 8px;border-radius:6px;flex:0 0 auto}
   .sidebar-logout:hover{color:var(--text);background:var(--sidebar-hover)}
 
@@ -634,8 +638,10 @@
     <div class="sidebar-new-row"><button class="sidebar-new" id="newChatBtn">+ 新对话</button></div>
     <div class="sidebar-list" id="sidebarList"></div>
     <div class="sidebar-bottom">
-      <span class="sidebar-user" id="sidebarUsername" title="当前登录用户"></span>
-      <button class="sidebar-logout" id="accountBtn">账户</button>
+      <button class="sidebar-user" id="accountBtn" title="账户设置">
+        <span class="sidebar-user-name" id="sidebarUsername"></span>
+        <svg class="sidebar-user-chev" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M9 6l6 6-6 6"/></svg>
+      </button>
       <button class="sidebar-logout" id="logoutBtn">退出</button>
     </div>
   </aside>
@@ -1640,8 +1646,8 @@ async function openAccountPanel(opts) {
       ? `（当前：平台默认${me.ai.env_tail ? ' ' + me.ai.env_tail : ''}${me.ai.env_model ? ' · ' + me.ai.env_model : ''}）`
       : '';
   const ibHint = ibSrc === 'own'
-    ? `（当前：${(me.ib.tail || '已配置')}${me.ib.machine ? ' · ' + me.ib.machine : ''}）`
-    : '（还没填，Agent 模式用不了）';
+    ? `<div style="font-size:12px;color:var(--muted);margin:-3px 0 10px">当前：<span style="color:var(--text)">${(me.ib.tail || '已配置')}</span>${me.ib.machine ? ' · ' + me.ib.machine : ''}</div>`
+    : `<div style="font-size:12px;color:#b45309;margin:-3px 0 10px">还没填，Agent 模式用不了</div>`;
   setPanelContent(`
     <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:14px">
       <div style="font-size:17px;font-weight:700">账户</div>
@@ -1667,8 +1673,9 @@ async function openAccountPanel(opts) {
 
     <div style="font-size:13px;font-weight:600;margin-bottom:8px">自己的 InstaBox</div>
     <div style="font-size:12px;color:var(--muted);margin-bottom:8px;line-height:1.6">
-      每人一台自己的机器，互不共享${ibHint}
+      每人一台自己的机器，互不共享
     </div>
+    ${ibHint}
     <input id="accIbKey" type="password" placeholder="${me.ib && me.ib.has ? '已设置，留空则不修改' : 'InstaBox API Key'}" style="${panelInput}">
     <input id="accIbMachine" placeholder="机器 ID" value="${me.ib && me.ib.machine || ''}" style="${panelInput}">
     <div style="display:flex;gap:8px;margin-bottom:18px">
