@@ -4,7 +4,7 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
 <title>YAONET</title>
-<meta name="yaonet-build" content="2026-12-06-1355">
+<meta name="yaonet-build" content="2026-12-06-1360">
 <link rel="icon" href="/favicon.ico" sizes="any">
 <link rel="apple-touch-icon" href="/apple-touch-icon.png">
 <link href="https://fonts.googleapis.com/css2?family=Manrope:wght@400;500;600;700;800&display=swap" rel="stylesheet">
@@ -2319,6 +2319,8 @@ function speakableMath(raw) {
   if (!s.trim()) return '';
   // 多行环境（aligned / cases / matrix…）先拆成语句，别念成一大坨
   s = s.replace(/\\begin\{[^}]*\}/g, ' ').replace(/\\end\{[^}]*\}/g, ' ');
+  // 转义符要赶在裸 & 之前处理，否则 “\&” 的 & 被当成分列符吃掉，只剩一个反斜杠
+  s = s.replace(/\\%/g, ' 百分之 ').replace(/\\&/g, ' 和 ').replace(/\\\$/g, ' ').replace(/\\#/g, ' ').replace(/\\_/g, ' ');
   s = s.replace(/\\\\/g, '；').replace(/&/g, ' ');
   // 文本/正体命令：内容原样保留（多半就是中文或变量名）
   s = s.replace(/\\(?:text|textrm|textbf|textit|mbox|mathrm|mathbf|mathit|operatorname|boldsymbol)\s*\{([^{}]*)\}/g, ' $1 ');
@@ -2333,6 +2335,8 @@ function speakableMath(raw) {
   s = _texScripts(s);
   // 上下限收拢
   s = s.replace(/\s*(求和|积分|极限|连乘)\s*下标\s*([^到]{1,20}?)\s*的\s*([^次]{1,12}?)\s*次方/g, ' 从 $2 到 $3 $1 ');
+  // 「5\%」念“百分之 5”，不是“5 百分之”
+  s = s.replace(/([0-9.]+)\s*百分之/g, ' 百分之 $1 ');
   // 转义字符与括号、间距
   s = s.replace(/\\\{/g, ' ').replace(/\\\}/g, ' ');
   s = s.replace(/\\%/g, ' 百分之 ').replace(/\\\$/g, ' ').replace(/\\&/g, ' 和 ');
@@ -2367,6 +2371,8 @@ function extractSpeakableText(markdown) {
   text = text.replace(/\$\$([\s\S]+?)\$\$/g, (m, tex) => wrapDisplay(tex));
   text = text.replace(/\\\[([\s\S]+?)\\\]/g, (m, tex) => wrapDisplay(tex));
   text = text.replace(/\\begin\{(?:equation|align|gather|displaymath)\*?\}([\s\S]+?)\\end\{(?:equation|align|gather|displaymath)\*?\}/g, (m, tex) => wrapDisplay(tex));
+  // 裸环境（没有 $ 包着的 \begin{cases}…\end{cases}）也当块级公式
+  text = text.replace(/\\begin\{([a-zA-Z*]+)\}([\s\S]+?)\\end\{\1\}/g, (m, env, tex) => wrapDisplay(tex));
   // 行内公式不加标点，跟着句子走
   text = text.replace(/\\\(([\s\S]+?)\\\)/g, (m, tex) => ' ' + speakableMath(tex) + ' ');
   text = text.replace(/\$([^$\n]+?)\$/g, (m, tex) => ' ' + speakableMath(tex) + ' ');
@@ -2398,6 +2404,10 @@ function extractSpeakableText(markdown) {
   text = text.replace(/[。；]\s*[。；]+/g, '。').replace(/^[。；]\s*/, '');
   // 「定积分： 。公式」这种冒号后面硬塞句号的，把句号吃掉
   text = text.replace(/([：:])\s*[。；]/g, '$1');
+  // 兜底：任何漏网的 $ 和 LaTeX 命令都不许念出来。宁可少读一段，
+  // 也不能让 TTS 把「rac」「$$」逐字符念一遍。
+  text = text.replace(/\{\s*(?:cases|array|matrix|pmatrix|bmatrix|vmatrix|Vmatrix|aligned|alignedat|gathered|split|smallmatrix)\s*\}/g, ' ');
+  text = text.replace(/\$+/g, ' ').replace(/\\[a-zA-Z]+/g, ' ').replace(/\\/g, ' ');
   return text;
 }
 
