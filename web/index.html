@@ -4,7 +4,7 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover, interactive-widget=resizes-content">
 <title>YAONET</title>
-<meta name="yaonet-build" content="2026-12-06-1425">
+<meta name="yaonet-build" content="2026-12-06-1430">
 <link rel="icon" href="/favicon.ico" sizes="any">
 <link rel="apple-touch-icon" href="/apple-touch-icon.png">
 <link href="https://fonts.googleapis.com/css2?family=Manrope:wght@400;500;600;700;800&display=swap" rel="stylesheet">
@@ -1719,7 +1719,7 @@ async function openAccountPanel(opts) {
       <button id="accSaveIb" style="${panelBtnMain}">保存</button>
       ${me.ib && me.ib.has ? '<button id="accClearIb" style="' + panelBtn + '">清除</button>' : ''}
     </div>
-    <div style="border-top:1px solid var(--border);padding-top:12px;margin-bottom:14px">
+    ${isAdmin ? `<div style="border-top:1px solid var(--border);padding-top:12px;margin-bottom:14px">
       <div style="display:flex;justify-content:space-between;align-items:baseline;font-size:11.5px;color:var(--muted);margin-bottom:7px">
         <span>这台实例的数据库</span>
         <span>${fmtBytes(stgUsed)} / ${fmtBytes(stgCap)}</span>
@@ -1728,7 +1728,7 @@ async function openAccountPanel(opts) {
         <div style="height:100%;width:${Math.max(stgPct, 0.8).toFixed(1)}%;background:${stgPct >= 90 ? '#dc2626' : stgPct >= 75 ? '#d97706' : 'var(--accent)'};transition:width .4s ease"></div>
       </div>
       <div style="font-size:11px;color:var(--muted);margin-top:7px;line-height:1.6">聊天记录到 450 MB 后，按最久没用的会话自动腾地方；最近 24 小时聊过的不动。</div>
-    </div>
+    </div>` : ''}
 
     ${isAdmin ? '<button id="openAdmin" style="width:100%;' + panelBtn + '">管理员设置</button>' : ''}
   `);

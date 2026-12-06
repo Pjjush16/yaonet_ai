@@ -1064,7 +1064,7 @@ export default {
     if (path === '/api/agent/status' && request.method === 'GET') return withAuth(request, env, handleAgentStatus);
     if (path === '/api/agent/run' && request.method === 'GET') return withAuth(request, env, handleAgentRunInfo);
     if (path === '/api/version' && request.method === 'GET') {
-      return json({ build: '2026-12-06-1425' });
+      return json({ build: '2026-12-06-1430' });
     }
     if (path === '/api/models' && request.method === 'GET') return handleModels(request, env);
     if (path === '/api/diag/tools' && request.method === 'GET') return handleDiagTools(request, env);
@@ -3816,7 +3816,8 @@ async function handleMe(request, env, auth) {
       has: !!ibKey, tail: tailOf(ibKey), machine: u.ib_machine || '',
       source: ibSource,
     },
-    storage: await storageBrief(env),
+    // 库容量是运营方的资源信息，只给管理员看
+    storage: isAdmin ? await storageBrief(env) : undefined,
   }, 200, request, env);
 }
 
