@@ -590,12 +590,14 @@ export class AgentWorkflow extends WorkflowEntrypoint {
         .bind(owner || row.owner || '', now, runId, now - RUN_LEASE_MS, owner || '').run();
       const changed = Number((claim.meta && (claim.meta.changes || claim.meta.changed_rows)) || 0);
       if (!changed) return { skipped: 'race_lost' };
-      return { canceled: false, state: JSON.parse(row.state || '{}') };
+      return { canceled: false, state: JSON.parse(row.state || '{}'), userId: row.user_id || '' };
     });
     if (loaded.canceled) return { ok: false, canceled: true };
     if (loaded.skipped) return { ok: true, skipped: loaded.skipped };
 
     const st = loaded.state || {};
+    // 老 run 的 state 可能已经把 uid 丢了，用 agent_runs.user_id 补回来
+    if (!st.uid && loaded.userId) st.uid = loaded.userId;
     const sessionId = st.sessionId || '';
     const model = st.model || env.AI_MODEL;
     const searchEnabled = st.searchEnabled !== false;
@@ -1075,7 +1077,7 @@ export default {
     if (path === '/api/agent/shot' && request.method === 'GET') return withAuth(request, env, handleAgentShot);
     if (path === '/api/agent/run' && request.method === 'GET') return withAuth(request, env, handleAgentRunInfo);
     if (path === '/api/version' && request.method === 'GET') {
-      return json({ build: '2026-12-06-1480' });
+      return json({ build: '2026-12-06-1485' });
     }
     if (path === '/api/models' && request.method === 'GET') return handleModels(request, env);
     if (path === '/api/diag/tools' && request.method === 'GET') return handleDiagTools(request, env);
@@ -2071,6 +2073,14 @@ async function streamWorkflowRun(runId, env) {
 async function saveRunState(env, runId, sessionId, stateObj) {
   await ensureAgentRunTable(env);
   const now = Date.now();
+  // uid 是查用户自有密钥（LLM / InstaBox）的唯一线索。让出额度、等工具、内联保存
+  // 这几条路都会重写 state，这里统一兜底，绝不能把 uid 抹成空。
+  if (!stateObj.uid) {
+    try {
+      const r = await env.DB.prepare('SELECT user_id FROM agent_runs WHERE id = ?').bind(runId).first();
+      if (r && r.user_id) stateObj.uid = r.user_id;
+    } catch (e) {}
+  }
   await env.DB.prepare(`INSERT INTO agent_runs
     (id, session_id, status, state, wake_at, created_at, updated_at, owner)
     VALUES (?, ?, 'waiting', ?, ?, ?, ?, NULL)
@@ -2212,6 +2222,7 @@ async function handleAgentResume(request, env, ctx) {
 
   let state;
   try { state = JSON.parse(row.state || '{}'); } catch (e) { state = {}; }
+  if (!state.uid && row.user_id) state.uid = row.user_id;
   const sessionId = state.sessionId || row.session_id;
   const model = state.model || env.AI_MODEL;
   const searchEnabled = state.searchEnabled !== false;
