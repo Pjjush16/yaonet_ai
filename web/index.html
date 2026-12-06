@@ -4,7 +4,7 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
 <title>YAONET</title>
-<meta name="yaonet-build" content="2026-12-06-0945">
+<meta name="yaonet-build" content="2026-12-06-1030">
 <link rel="icon" href="/favicon.ico" sizes="any">
 <link rel="apple-touch-icon" href="/apple-touch-icon.png">
 <link href="https://fonts.googleapis.com/css2?family=Manrope:wght@400;500;600;700;800&display=swap" rel="stylesheet">
@@ -895,6 +895,30 @@ function localMsgKey(sid, m) {
 
 // 合并两批消息：有 id 的按 id 收敛（服务端版本覆盖本地），
 // 还没落库的（无 id）挂在末尾；一旦服务端出现内容一致的版本，本地那条就丢掉，避免重复显示。
+// 同一次执行被断成两截时，缓存里会留下一条“只有工具步骤、没有正文”的 assistant 快照，
+// 后面紧跟的才是真正的回复。它没有服务端 id（或者 id 早已失效），按 id 合并永远清不掉，
+// 所以按形状丢弃：一段连续的 assistant 里，只保留有正文的最后一条。
+function dropOrphanAssistants(arr) {
+  const list = Array.isArray(arr) ? arr : [];
+  const out = [];
+  let i = 0;
+  while (i < list.length) {
+    const m = list[i];
+    if (!m || m.role !== 'assistant') { out.push(m); i++; continue; }
+    let j = i;
+    while (j < list.length && list[j] && list[j].role === 'assistant') j++;
+    const group = list.slice(i, j);
+    if (group.length === 1) {
+      out.push(group[0]);
+    } else {
+      const withText = group.filter(x => String(x.content || '').trim());
+      out.push(withText.length ? withText[withText.length - 1] : group[group.length - 1]);
+    }
+    i = j;
+  }
+  return out;
+}
+
 function mergeById(base, incoming) {
   const map = new Map();
   (base || []).forEach(m => { if (m && m.id) map.set(m.id, m); });
@@ -955,7 +979,7 @@ async function cacheCurrentMessages(sid, msgs) {
   try {
     const cached = await idbGetChat(sid);
     const meta = cached && cached.meta;
-    const merged = mergeById(cached ? cached.msgs : [], msgs || currentMessages);
+    const merged = dropOrphanAssistants(mergeById(cached ? cached.msgs : [], msgs || currentMessages));
     await idbPutChat(sid, merged, meta ? { id: meta.lastId, digest: meta.lastDigest } : null);
   } catch (e) {}
 }
@@ -1434,7 +1458,8 @@ async function selectSession(id) {
     const incoming = Array.isArray(j.messages) ? j.messages : [];
     const before = currentMessages;
     // 永远按 id 做并集：全量也不能把已经翻出来的老消息冲掉
-    const next = mergeById(before, incoming);
+    const merged0 = mergeById(before, incoming);
+    const next = dropOrphanAssistants(merged0);
     const grew = next.length > before.length;
     const sameOrder = idsPrefixStable(before, next, before.length);
     currentMessages = next;

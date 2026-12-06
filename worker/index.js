@@ -1000,7 +1000,7 @@ export default {
     if (path === '/api/agent/status' && request.method === 'GET') return withAuth(request, env, handleAgentStatus);
     if (path === '/api/agent/run' && request.method === 'GET') return withAuth(request, env, handleAgentRunInfo);
     if (path === '/api/version' && request.method === 'GET') {
-      return json({ build: '2026-12-06-0945' });
+      return json({ build: '2026-12-06-1030' });
     }
     if (path === '/api/models' && request.method === 'GET') return handleModels(request, env);
     if (path === '/api/diag/tools' && request.method === 'GET') return handleDiagTools(request, env);
@@ -1009,6 +1009,7 @@ export default {
     if (path === '/api/diag/seq' && request.method === 'GET') return handleDiagSeq(request, env);
     if (path === '/api/diag/recent' && request.method === 'GET') return handleDiagRecent(request, env);
     if (path === '/api/diag/count' && request.method === 'GET') return handleDiagCount(request, env);
+    if (path === '/api/diag/runs' && request.method === 'GET') return handleDiagRuns(request, env);
     if (path === '/api/diag/prompt' && request.method === 'GET') return handleDiagPrompt(request, env);
     if (path === '/api/sessions' && request.method === 'GET') return withAuth(request, env, handleGetSessions);
     if (path === '/api/sessions' && request.method === 'POST') return withAuth(request, env, handleCreateSession);
@@ -3414,6 +3415,23 @@ async function handleDiagLast(request, env) {
 }
 
 // 调试用：最近落库的消息（只给长度和时间，不吐正文），用来确认“到底有没有写进去”。
+async function handleDiagRuns(request, env) {
+  const token = request.headers.get('x-diag-token') || '';
+  if (!env.DIAG_TOKEN || token !== env.DIAG_TOKEN) return json({ error: 'forbidden' }, 403, request, env);
+  const u = new URL(request.url);
+  const sid = u.searchParams.get('session') || '';
+  const limit = Math.min(30, Number(u.searchParams.get('limit') || 8) || 8);
+  await ensureAgentRunTable(env);
+  const sql = sid
+    ? 'SELECT id, session_id, status, created_at, updated_at FROM agent_runs WHERE session_id = ? ORDER BY updated_at DESC LIMIT ?'
+    : 'SELECT id, session_id, status, created_at, updated_at FROM agent_runs ORDER BY updated_at DESC LIMIT ?';
+  const stmt = env.DB.prepare(sql);
+  const { results } = sid ? await stmt.bind(sid, limit).all() : await stmt.bind(limit).all();
+  const last = await env.DB.prepare("SELECT id, role, created_at FROM messages WHERE session_id = ? ORDER BY id DESC LIMIT 1")
+    .bind(sid).first().catch(() => null);
+  return json({ rows: results || [], last_message: sid ? last : null, now: Date.now() }, 200, request, env);
+}
+
 async function handleDiagRecent(request, env) {
   const token = request.headers.get('x-diag-token') || '';
   if (!env.DIAG_TOKEN || token !== env.DIAG_TOKEN) return json({ error: 'forbidden' }, 403, request, env);
