@@ -4,7 +4,7 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover, interactive-widget=resizes-content">
 <title>YAONET</title>
-<meta name="yaonet-build" content="2026-12-06-1475">
+<meta name="yaonet-build" content="2026-12-06-1480">
 <link rel="icon" href="/favicon.ico" sizes="any">
 <link rel="apple-touch-icon" href="/apple-touch-icon.png">
 <link href="https://fonts.googleapis.com/css2?family=Manrope:wght@400;500;600;700;800&display=swap" rel="stylesheet">
@@ -669,9 +669,6 @@
   /* 输入区聚焦 */
   .composer:focus-within{box-shadow:0 12px 30px -28px rgba(0,0,0,.5)}
 
-  /* 回到底部按钮浮入 */
-  @keyframes fabIn{from{opacity:0;transform:translateY(8px) scale(.9)}to{opacity:1;transform:none}}
-  .scroll-to-bottom-btn:not([hidden]){animation:fabIn .3s var(--spring-soft2) both}
 
   @media (prefers-reduced-motion: reduce){
     *,*::before,*::after{animation-duration:.01ms!important;animation-iteration-count:1!important;transition-duration:.01ms!important}
