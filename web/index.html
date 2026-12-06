@@ -4,7 +4,7 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover, interactive-widget=resizes-content">
 <title>YAONET</title>
-<meta name="yaonet-build" content="2026-12-06-1460">
+<meta name="yaonet-build" content="2026-12-06-1470">
 <link rel="icon" href="/favicon.ico" sizes="any">
 <link rel="apple-touch-icon" href="/apple-touch-icon.png">
 <link href="https://fonts.googleapis.com/css2?family=Manrope:wght@400;500;600;700;800&display=swap" rel="stylesheet">
@@ -259,9 +259,19 @@
   /* 左侧 Chip。底栏所有按钮统一 32px 高，放在同一行（chip / 附件 / 发送 / 停止）。
      左组可收缩、右组绝不压缩：窄屏时宁可让文字退化成简称，也不能让圆钮压到 chip 上。 */
   .action-chips { display: flex; gap: 6px; align-items: center; min-width: 0; flex: 1 1 auto; overflow: hidden; }
-  .chip {display:inline-flex;align-items:center;gap:5px;height:32px;padding:0 14px;border-radius:999px;background:transparent;border:1px solid var(--border);color:var(--text-2);font-size:13px;font-weight:500;line-height:1;white-space:nowrap;cursor:pointer;transition:all 0.2s;user-select:none}
+  /* 选中态用一层渐变淡入，不做缩放弹跳 */
+  .chip {position:relative;isolation:isolate;overflow:hidden;display:inline-flex;align-items:center;gap:5px;height:32px;padding:0 14px;border-radius:999px;background:transparent;border:1px solid var(--border);color:var(--text-2);font-size:13px;font-weight:500;line-height:1;white-space:nowrap;cursor:pointer;user-select:none;
+    transition:color .34s var(--ease-ios),border-color .34s var(--ease-ios),box-shadow .34s var(--ease-ios),transform .18s var(--ease-ios)}
+  .chip::before {content:'';position:absolute;inset:-1px;border-radius:inherit;opacity:0;z-index:-1;
+    background:linear-gradient(135deg,#4a8a72 0%,#2d5a4a 52%,#1d4033 100%);
+    transition:opacity .34s var(--ease-ios)}
   .chip:hover { background: var(--sidebar-hover); }
-  .chip.active { background: var(--accent-soft); border-color: rgba(45,90,74,0.3); color: var(--accent); }
+  .chip.active { color:#fff;border-color:transparent;box-shadow:0 8px 20px -12px rgba(45,90,74,.85); }
+  .chip.active::before { opacity:1; }
+  @media (prefers-color-scheme: dark){
+    .chip::before { background:linear-gradient(135deg,#b7e6d4 0%,#8ccdb6 55%,#63ab92 100%); }
+    .chip.active { color:#0f0f0f;box-shadow:0 8px 20px -12px rgba(127,191,168,.55); }
+  }
   .chip svg { width: 16px; height: 16px; flex: 0 0 16px; }
   .chip { flex: 0 1 auto; min-width: 0; line-height: 1.35; }
   /* 行高不能压到 1：Agent 的 g 有下伸部，配合 overflow:hidden 会被裁掉半截 */
@@ -443,9 +453,6 @@
   .msg:last-child .msg-actions .action-btn:nth-child(3){animation-delay:.06s}
   .msg:last-child .msg-actions .action-btn:nth-child(4){animation-delay:.09s}
 
-  /* chip 切换：只弹一下，不全程放大 */
-  @keyframes chipBump{0%{transform:scale(1)}38%{transform:scale(1.07)}100%{transform:scale(1)}}
-  .chip.bump{animation:chipBump .3s var(--spring-soft)}
 
   /* 发送键：有字→亮、聚焦→抬、按下→弹射 */
   .send-btn{transition:transform .2s var(--ease-out),background .2s var(--ease-out),color .2s var(--ease-out),opacity .2s var(--ease-out)}
@@ -627,6 +634,64 @@
 .panel-sk{background:linear-gradient(100deg,var(--border) 30%,color-mix(in srgb,var(--text) 7%,var(--border)) 50%,var(--border) 70%);background-size:300% 100%;animation:panelSk 1.3s ease-in-out infinite;border-radius:8px}
 @keyframes panelSk{0%{background-position:100% 0}100%{background-position:0 0}}
 @media (prefers-reduced-motion: reduce){.panel-sk{animation:none}}
+
+  /* ===================== iOS 动效层 ===================== */
+  :root{--spring:cubic-bezier(.16,1,.3,1);--spring-soft2:cubic-bezier(.34,1.35,.64,1)}
+  *{-webkit-tap-highlight-color:transparent}
+  button,.action-btn,.sidebar-item,.older-btn,.auth-btn,.auth-switch{transition:transform .2s var(--spring),background-color .2s var(--ease-ios),color .2s var(--ease-ios),border-color .2s var(--ease-ios),box-shadow .2s var(--ease-ios),opacity .2s var(--ease-ios)}
+  button:active,.auth-btn:active,.older-btn:active,.action-btn:active,.sidebar-item:active{transform:scale(.965)}
+
+  /* 登录页 */
+  #loginScreen{position:fixed;left:0;right:0;top:0;height:var(--app-h,100vh);display:flex;align-items:center;justify-content:center;z-index:100;
+    background:radial-gradient(130% 95% at 50% -18%,var(--accent-soft) 0%,transparent 62%),var(--bg)}
+  .auth-card{width:300px;padding:30px;border-radius:20px;background:var(--surface);border:1px solid var(--border);
+    box-shadow:0 26px 70px -38px rgba(0,0,0,.45);animation:authIn .64s var(--spring) both}
+  @keyframes authIn{from{opacity:0;transform:translateY(26px) scale(.955)}to{opacity:1;transform:none}}
+  .auth-logo{text-align:center;margin-bottom:20px;font-weight:800;letter-spacing:-.01em;animation:authItem .52s var(--ease-ios) .06s both}
+  .auth-logo span{color:var(--accent)}
+  .auth-form>*{animation:authItem .5s var(--ease-ios) both}
+  .auth-form>*:nth-child(1){animation-delay:.11s}
+  .auth-form>*:nth-child(2){animation-delay:.15s}
+  .auth-form>*:nth-child(3){animation-delay:.19s}
+  .auth-form>*:nth-child(4){animation-delay:.23s}
+  .auth-form>*:nth-child(5){animation-delay:.26s}
+  .auth-form>*:nth-child(6){animation-delay:.29s}
+  .auth-form>*:nth-child(7){animation-delay:.32s}
+  .auth-form>*:nth-child(8){animation-delay:.35s}
+  @keyframes authItem{from{opacity:0;transform:translateY(10px)}to{opacity:1;transform:none}}
+  .auth-input{width:100%;padding:11px 12px;margin-bottom:10px;border:1px solid var(--border);border-radius:11px;background:var(--bg);color:var(--text);outline:none;
+    transition:border-color .24s var(--ease-ios),box-shadow .3s var(--ease-ios),background .24s var(--ease-ios)}
+  .auth-input:focus{border-color:var(--accent);box-shadow:0 0 0 3.5px var(--accent-soft)}
+  .auth-input-last{margin-bottom:16px}
+  .auth-btn{width:100%;padding:11px;border:none;border-radius:11px;font-weight:600;font-size:.92rem;color:#fff;cursor:pointer;
+    background:linear-gradient(135deg,#3f7d66 0%,#2d5a4a 55%,#224b3d 100%);
+    box-shadow:0 10px 24px -14px rgba(45,90,74,.9)}
+  @media (prefers-color-scheme: dark){
+    .auth-btn{color:#0f0f0f;background:linear-gradient(135deg,#b7e6d4 0%,#8ccdb6 55%,#63ab92 100%);box-shadow:0 10px 24px -14px rgba(127,191,168,.55)}
+  }
+  .auth-err{color:#d33b2c;font-size:12px;text-align:center;margin-top:10px}
+  .auth-note{color:var(--text-3);font-size:12px;text-align:center;margin-top:10px}
+  .auth-switch{width:100%;margin-top:12px;background:none;border:none;color:var(--text-3);font-size:13px;cursor:pointer;padding:6px;border-radius:9px}
+  .auth-switch:active{background:var(--sidebar-hover)}
+
+  /* 底部面板：iOS sheet 上滑 */
+  #panelBody{animation:sheetUp .46s var(--spring) both}
+  @keyframes sheetUp{from{opacity:.5;transform:translateY(28px)}to{opacity:1;transform:none}}
+
+  /* 顶部栏：滚动后投影 */
+  .main-header{background:var(--bg);transition:box-shadow .28s var(--ease-ios),background .28s var(--ease-ios)}
+  .main-header.scrolled{box-shadow:0 10px 26px -24px rgba(0,0,0,.55)}
+
+  /* 输入区聚焦 */
+  .composer:focus-within{box-shadow:0 12px 30px -28px rgba(0,0,0,.5)}
+
+  /* 回到底部按钮浮入 */
+  @keyframes fabIn{from{opacity:0;transform:translateY(8px) scale(.9)}to{opacity:1;transform:none}}
+  .scroll-to-bottom-btn:not([hidden]){animation:fabIn .3s var(--spring-soft2) both}
+
+  @media (prefers-reduced-motion: reduce){
+    *,*::before,*::after{animation-duration:.01ms!important;animation-iteration-count:1!important;transition-duration:.01ms!important}
+  }
 </style>
 </head>
 <body>
@@ -778,26 +843,26 @@
   <div id="panelBody" style="background:var(--surface);width:100%;max-width:540px;max-height:88%;overflow:auto;border-radius:18px 18px 0 0;padding:20px 18px calc(20px + env(safe-area-inset-bottom));border-top:1px solid var(--border)"></div>
 </div>
 
-<div id="loginScreen" style="position:fixed;left:0;right:0;top:0;height:var(--app-h,100vh);display:flex;align-items:center;justify-content:center;background:var(--bg);z-index:100">
-  <div style="background:var(--surface);padding:30px;border-radius:16px;width:300px;border:1px solid var(--border)">
-    <h2 style="text-align:center;margin-bottom:20px;font-weight:800">YAO<span style="color:var(--accent)">NET</span></h2>
-    <div id="loginForm">
-      <input id="loginUser" placeholder="用户名" autocomplete="username" style="width:100%;padding:10px;margin-bottom:10px;border:1px solid var(--border);border-radius:8px;background:var(--bg);color:var(--text);outline:none">
-      <input id="loginPass" type="password" placeholder="密码" autocomplete="current-password" style="width:100%;padding:10px;margin-bottom:15px;border:1px solid var(--border);border-radius:8px;background:var(--bg);color:var(--text);outline:none">
-      <button id="loginBtn" style="width:100%;padding:10px;background:var(--accent);color:var(--bg);border:none;border-radius:8px;font-weight:600;cursor:pointer">登录</button>
-      <div id="loginErr" style="color:red;font-size:12px;text-align:center;margin-top:10px" hidden></div>
-      <div id="loginNote" style="color:var(--muted);font-size:12px;text-align:center;margin-top:10px" hidden></div>
+<div id="loginScreen">
+  <div class="auth-card">
+    <h2 class="auth-logo">YAO<span>NET</span></h2>
+    <div id="loginForm" class="auth-form">
+      <input id="loginUser" class="auth-input" placeholder="用户名" autocomplete="username">
+      <input id="loginPass" class="auth-input auth-input-last" type="password" placeholder="密码" autocomplete="current-password">
+      <button id="loginBtn" class="auth-btn">登录</button>
+      <div id="loginErr" class="auth-err" hidden></div>
+      <div id="loginNote" class="auth-note" hidden></div>
     </div>
-    <div id="registerForm" hidden>
-      <input id="regUser" placeholder="用户名（3-20 位）" autocomplete="username" style="width:100%;padding:10px;margin-bottom:10px;border:1px solid var(--border);border-radius:8px;background:var(--bg);color:var(--text);outline:none">
-      <input id="regPass" type="password" placeholder="密码（至少 8 位）" autocomplete="new-password" style="width:100%;padding:10px;margin-bottom:10px;border:1px solid var(--border);border-radius:8px;background:var(--bg);color:var(--text);outline:none">
-      <input id="regPass2" type="password" placeholder="再输一次密码" autocomplete="new-password" style="width:100%;padding:10px;margin-bottom:10px;border:1px solid var(--border);border-radius:8px;background:var(--bg);color:var(--text);outline:none">
-      <input id="regInvite" placeholder="邀请码" autocomplete="off" hidden style="width:100%;padding:10px;margin-bottom:10px;border:1px solid var(--border);border-radius:8px;background:var(--bg);color:var(--text);outline:none;text-transform:uppercase">
-      <button id="regBtn" style="width:100%;padding:10px;background:var(--accent);color:var(--bg);border:none;border-radius:8px;font-weight:600;cursor:pointer">注册</button>
-      <div id="regErr" style="color:red;font-size:12px;text-align:center;margin-top:10px" hidden></div>
-      <div id="regNote" style="color:var(--muted);font-size:12px;text-align:center;margin-top:10px" hidden></div>
+    <div id="registerForm" class="auth-form" hidden>
+      <input id="regUser" class="auth-input" placeholder="用户名（3-20 位）" autocomplete="username">
+      <input id="regPass" class="auth-input" type="password" placeholder="密码（至少 8 位）" autocomplete="new-password">
+      <input id="regPass2" class="auth-input" type="password" placeholder="再输一次密码" autocomplete="new-password">
+      <input id="regInvite" class="auth-input" placeholder="邀请码" autocomplete="off" hidden>
+      <button id="regBtn" class="auth-btn">注册</button>
+      <div id="regErr" class="auth-err" hidden></div>
+      <div id="regNote" class="auth-note" hidden></div>
     </div>
-    <button id="authSwitch" style="width:100%;margin-top:12px;background:none;border:none;color:var(--muted);font-size:13px;cursor:pointer;padding:6px">注册新账号</button>
+    <button id="authSwitch" class="auth-switch">注册新账号</button>
     <a class="deploy-link" href="https://github.com/Pjjush16/yaonet_ai" target="_blank" rel="noopener noreferrer"
        title="在 GitHub 查看源码，自己部署一份" style="margin:18px auto 0;display:flex;width:fit-content">
       <svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true" style="width:14px;height:14px"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8z"/></svg>
@@ -1306,6 +1371,17 @@ function releaseAutoScroll() {
 // touchmove/mousedown，若一有事件就释放，刚点完的 following 会立刻被打回 released。
 let lastScrollTop = 0;
 let touchStartY = 0;
+// 顶部栏滚动投影：只改一个 class，滚动里不做重排
+let headerScrollRaf = 0;
+chatScroll.addEventListener('scroll', () => {
+  if (headerScrollRaf) return;
+  headerScrollRaf = requestAnimationFrame(() => {
+    headerScrollRaf = 0;
+    const h = document.querySelector('.main-header');
+    if (h) h.classList.toggle('scrolled', chatScroll.scrollTop > 6);
+  });
+}, { passive: true });
+
 chatScroll.addEventListener('touchstart', (e) => {
   if (e.touches && e.touches[0]) touchStartY = e.touches[0].clientY;
 }, { passive: true, capture: true });
@@ -3369,14 +3445,8 @@ composer.onsubmit = e => {
 };
 stopBtn.onclick = () => cancelCurrentRun();
 
-function chipBump(el) {
-  el.classList.remove('bump');
-  void el.offsetWidth;      // 强制回流，连点也能重新播
-  el.classList.add('bump');
-  setTimeout(() => el.classList.remove('bump'), 340);
-}
-$('chipSmartSearch').onclick = function() { this.classList.toggle('active'); chipBump(this); };
-$('chipAgent').onclick = function() { this.classList.toggle('active'); chipBump(this); };
+$('chipSmartSearch').onclick = function() { this.classList.toggle('active'); };
+$('chipAgent').onclick = function() { this.classList.toggle('active'); };
 
 async function sendMessage() {
   if (!currentSessionId || streaming) return;
