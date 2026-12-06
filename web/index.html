@@ -4,7 +4,7 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
 <title>YAONET</title>
-<meta name="yaonet-build" content="2026-12-06-1210">
+<meta name="yaonet-build" content="2026-12-06-1245">
 <link rel="icon" href="/favicon.ico" sizes="any">
 <link rel="apple-touch-icon" href="/apple-touch-icon.png">
 <link href="https://fonts.googleapis.com/css2?family=Manrope:wght@400;500;600;700;800&display=swap" rel="stylesheet">
@@ -1693,12 +1693,14 @@ $('newChatBtn').onclick = startNewSession;
 function renderMessages(opts) {
   const composerWrap = document.querySelector('.dock-composer-slot .composer-wrap');
   if (!currentMessages.length) {
+    sessionGuard = false;
     welcomeView.hidden = false; messagesView.hidden = true;
     $('dockComposerSlot').hidden = true;
     if (welcomeComposerSlot) welcomeComposerSlot.appendChild(composer);
     composer.style.display = '';
     if (messagesList) messagesList.style.paddingBottom = '';
   } else {
+    if (!sessionGuard) { sessionGuard = true; uiPush('session'); }
     welcomeView.hidden = true; messagesView.hidden = false;
     $('dockComposerSlot').hidden = false;
     if (composerWrap) composerWrap.appendChild(composer);
@@ -2085,9 +2087,66 @@ function createToolStepHtml(name, args, status = 'done', result = '', blockIdx =
   </div>`;
 }
 
-$('drawerClose').onclick = () => { drawerOverlay.classList.remove('show'); setDrawerBack(false); closeLiveDrawer(); };
+// ===== 返回键：灯箱 / 抽屉 / 侧边栏 / 会话各压一条 history，返回键先关最上面一层 =====
+// 关闭按钮不直接动 DOM，而是 history.back()，由 popstate 统一收口——两种入口共用一条路径，
+// 不会出现“点叉关掉了、退回键还多关一层”的错位。
+var uiDepth = 0;
+var sessionGuard = false;
+function uiPush(tag) {
+  uiDepth++;
+  try { history.pushState({ y: uiDepth, t: tag || '' }, ''); } catch (e) {}
+}
+function uiConsume() {
+  if (uiDepth > 0) { history.back(); return true; }
+  return false;
+}
+function closeDrawerUi() {
+  drawerOverlay.classList.remove('show');
+  setDrawerBack(false);
+  closeLiveDrawer();
+}
+function openDrawerUi() {
+  const was = drawerOverlay.classList.contains('show');
+  drawerOverlay.classList.add('show');
+  if (!was) uiPush('drawer');
+}
+function openSidebarUi() {
+  const was = sidebar.classList.contains('mobile-open');
+  sidebar.classList.add('mobile-open');
+  sidebarBackdrop.classList.add('show');
+  if (!was) uiPush('sidebar');
+}
+function closeSidebarUi() {
+  if (uiDepth > 0 && sidebar.classList.contains('mobile-open')) { history.back(); return; }
+  closeSidebarUiNow();
+}
+function closeSidebarUiNow() {
+  sidebar.classList.remove('mobile-open');
+  sidebarBackdrop.classList.remove('show');
+}
+function topLayerClose() {
+  if (lightbox && !lightbox.hidden) { lbClose(true); return true; }
+  if (drawerOverlay.classList.contains('show')) { closeDrawerUi(); return true; }
+  if (sidebar && sidebar.classList.contains('mobile-open')) { closeSidebarUiNow(); return true; }
+  if (agentModal.classList.contains('show')) { agentModal.classList.remove('show'); return true; }
+  if (waitModal && waitModal.classList.contains('show')) { clearWaitPrompt(); return true; }
+  return false;
+}
+window.addEventListener('popstate', () => {
+  uiDepth = Math.max(0, uiDepth - 1);
+  if (topLayerClose()) return;
+  if (currentMessages && currentMessages.length) {
+    // 没有浮层可关：从会话退回“新对话”界面（不建新会话，也不动服务端数据）
+    currentSessionId = null;
+    currentMessages = [];
+    renderMessages();
+    renderSidebar();
+  }
+});
+
+$('drawerClose').onclick = () => { if (!uiConsume()) closeDrawerUi(); };
 $('drawerBack').onclick = () => { if (drawerBackFn) drawerBackFn(); };
-drawerOverlay.onclick = (e) => { if (e.target === drawerOverlay) { drawerOverlay.classList.remove('show'); closeLiveDrawer(); } };
+drawerOverlay.onclick = (e) => { if (e.target === drawerOverlay) { if (!uiConsume()) closeDrawerUi(); } };
 $('closeAgentModal').onclick = () => { agentModal.classList.remove('show'); };
 
 function clearWaitPrompt() {
@@ -2766,8 +2825,14 @@ async function runStream(aiIdx, searchEnabled, agentMode) {
   let handoffLikely = false;   // 出现了让出/托管等待事件，这段流可能不是最终结果
   let abortedByUser = false;   // 用户点了停止：任务可能还在后台跑，但不能自动接回来
   let paintedLen = 0;          // 上一次已经画出来的字符数，用来只动画新增的那一截
+  let shownLen = 0;            // 打字机已吐出的字符数（acc 已是收到全文，渲染 acc.slice(0, shownLen)）
+  let typerRaf = 0;
+  let typerLast = 0;
+  const TYPE_BASE = 100;       // 字/秒：远高于阅读速度（中文阅读约 5–8 字/秒）
+  const TYPE_MAX = 420;        // 积压很多时追上去的上限
+  const TYPE_FRAME = 45;       // 渲染节流（ms）：约 22fps，够顺滑又不至于每帧重建整段 DOM
   let currentReasoningBlock = null;
-  let paintScheduled = false;
+  let paintScheduled = 0;   // 上一次真正重绘的时间戳（节流用）
 
   function scrollTimelineToBottom() {
     const c = tl && tl.content;
@@ -2775,22 +2840,63 @@ async function runStream(aiIdx, searchEnabled, agentMode) {
     const nearBottom = c.scrollTop + c.clientHeight >= c.scrollHeight - 48;
     if (nearBottom) c.scrollTop = c.scrollHeight;
   }
+  // 只画 acc 的前 shownLen 个字符：服务端来多大块都先落进缓冲，再由打字机匀速吐
+  function paintStream() {
+    if (!mdEl) return;
+    const src = acc.slice(0, shownLen);
+    const prevLen = paintedLen;
+    mdEl.innerHTML = renderMd(src, true);
+    if (src.length > prevLen) animateNewChars(mdEl, prevLen);
+    const cur = document.createElement('span');
+    cur.className = 'cursor';
+    attachCursor(mdEl, cur);
+    paintedLen = src.length;
+    safeScrollToBottom();
+  }
+  function typeLoop(t) {
+    typerRaf = 0;
+    if (!streaming || !mdEl) return;
+    const dt = typerLast ? Math.min(120, t - typerLast) / 1000 : 0.016;
+    const backlog = acc.length - shownLen;
+    if (backlog <= 0) { typerLast = 0; return; }
+    // 速度随积压抬升：只有几字时是基础速度，攒了一大段就自动追上来
+    const speed = Math.min(TYPE_MAX, TYPE_BASE + backlog * 1.2);
+    const step = Math.max(1, Math.round(speed * Math.max(dt, TYPE_FRAME / 1000)));
+    shownLen = Math.min(acc.length, shownLen + step);
+    if (t - (paintScheduled || 0) >= TYPE_FRAME) {
+      paintScheduled = t;
+      paintStream();
+    }
+    if (shownLen < acc.length) typerRaf = requestAnimationFrame(typeLoop);
+    else { typerLast = 0; paintStream(); }
+  }
   function schedulePaint() {
-    if (paintScheduled) return;
-    paintScheduled = true;
-    requestAnimationFrame(() => {
-      paintScheduled = false;
-      if (!mdEl || !streaming) return;
-      if (acc) {
-        const prevLen = paintedLen;
-        mdEl.innerHTML = renderMd(acc, true);
-        if (acc.length > prevLen) animateNewChars(mdEl, prevLen);
-        const cur = document.createElement('span');
-        cur.className = 'cursor';
-        attachCursor(mdEl, cur);
-        paintedLen = acc.length;
-      }
-      safeScrollToBottom();
+    if (typerRaf) return;
+    typerLast = 0;
+    typerRaf = requestAnimationFrame(typeLoop);
+  }
+  // 收尾：服务端说完了，缓冲里还剩的字照样按时间匀速吐，只是把速度提到 2–3 倍，
+  // 不能“啪”一下整段跳出来（那样前面缓冲的意义就没了）。
+  function flushTyping(maxMs) {
+    return new Promise((resolve) => {
+      if (typerRaf) { cancelAnimationFrame(typerRaf); typerRaf = 0; }
+      let last = 0;
+      const t0 = Date.now();
+      const tick = (t) => {
+        if (!last) last = t;
+        const dt = Math.min(120, t - last) / 1000; last = t;
+        const backlog = acc.length - shownLen;
+        if (backlog <= 0 || Date.now() - t0 > maxMs) {
+          if (backlog > 0) { shownLen = acc.length; paintStream(); }
+          resolve();
+          return;
+        }
+        const speed = Math.min(900, 260 + backlog * 1.5);
+        shownLen = Math.min(acc.length, shownLen + Math.max(1, Math.round(speed * Math.max(dt, TYPE_FRAME / 1000))));
+        paintStream();
+        requestAnimationFrame(tick);
+      };
+      requestAnimationFrame(tick);
     });
   }
 
@@ -3013,7 +3119,7 @@ async function runStream(aiIdx, searchEnabled, agentMode) {
               if (!mdEl) mdEl = newMd();
               const blk = currentMessages[aiIdx].blocks;
               let tb = blk[blk.length - 1];
-              if (!tb || tb.type !== 'text') { tb = { type: 'text', text: '' }; blk.push(tb); acc = ''; }
+              if (!tb || tb.type !== 'text') { tb = { type: 'text', text: '' }; blk.push(tb); acc = ''; shownLen = 0; paintedLen = 0; }
               // 尾部含可疑词才做整段清洗，避免每个 delta 都重算
               const joinedText = tb.text + o.delta;
               const suspect = TALK_SUSPECT.test(o.delta) || TALK_SUSPECT.test(tb.text.slice(-60));
@@ -3030,6 +3136,8 @@ async function runStream(aiIdx, searchEnabled, agentMode) {
       }
     }
 
+    // 服务端已经说完了，但打字机可能还在缓冲区里吐：先冲干净，避免最后一下“啪”地整段跳出来
+    await flushTyping(3200);
     streaming = false;
     sealPendingTools(currentMessages[aiIdx].blocks);
     scheduleLiveDrawerRefresh();
@@ -3435,7 +3543,7 @@ function showStepsDetail(steps, think, opts) {
 
   const backToList = getEntries().length > 1;
   const view = { kind: 'list', i: 0, e: 0 };
-  drawerOverlay.classList.add('show');
+  openDrawerUi();
 
   const openThinkAt = (eIdx) => {
     view.kind = 'think'; view.e = eIdx;
@@ -3701,7 +3809,7 @@ function showThinkDetail(think) {
   setDrawerBack(false);
   drawerTitle.innerHTML = '思考过程';
   drawerBody.innerHTML = `<div class="think-fold open"><div class="think-fold-head"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg><span>思考</span></div><div class="think-fold-body">${esc(think || '')}</div></div>`;
-  drawerOverlay.classList.add('show');
+  openDrawerUi();
 }
 
 function showToolDetail(block, think) {
@@ -3788,7 +3896,7 @@ function showToolDetail(block, think) {
   drawerBody.querySelectorAll('.shot-card img').forEach(el => {
     el.addEventListener('click', () => openLightbox(el.src));
   });
-  drawerOverlay.classList.add('show');
+  openDrawerUi();
 
   // 历史消息：原图已随当轮结束丢弃，按需从 IndexedDB 取压缩副本，贴在详情最底下
   const shotToken = ++drawerShotToken;
@@ -3892,7 +4000,8 @@ function lbReset(animate) {
   lbApply(animate);
 }
 
-function lbClose() {
+function lbClose(fromPop) {
+  if (!fromPop && uiDepth > 0 && lightbox && !lightbox.hidden) { history.back(); return; }
   lightbox.classList.remove('show');
   lightbox.hidden = true;
   lightbox.innerHTML = '';
@@ -4023,6 +4132,8 @@ function lbInit() {
 
 function openLightbox(src) {
   lbInit();
+  const wasHidden = lightbox.hidden;
+  if (wasHidden) uiPush('lightbox');
   lightbox.innerHTML = `
     <img src="" alt="" draggable="false">
     <button class="lb-close" data-act="close" aria-label="关闭">
@@ -4057,9 +4168,9 @@ function openLightbox(src) {
 
 ensureFreshBuild();
 
-$('menuBtn').onclick = () => { sidebar.classList.add('mobile-open'); sidebarBackdrop.classList.add('show'); };
+$('menuBtn').onclick = () => { openSidebarUi(); };
 function closeSidebar() { sidebar.classList.remove('mobile-open'); sidebarBackdrop.classList.remove('show'); }
-sidebarBackdrop.onclick = closeSidebar;
+sidebarBackdrop.onclick = () => { closeSidebarUi(); };
 
 // 表格横向滑动提示：只有真的还能往那边滑，才点亮那一侧的渐隐
 function updateTableHint(w, sc) {
