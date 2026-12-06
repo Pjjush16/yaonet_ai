@@ -4,7 +4,7 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
 <title>YAONET</title>
-<meta name="yaonet-build" content="2026-12-06-1055">
+<meta name="yaonet-build" content="2026-12-06-1130">
 <link rel="icon" href="/favicon.ico" sizes="any">
 <link rel="apple-touch-icon" href="/apple-touch-icon.png">
 <link href="https://fonts.googleapis.com/css2?family=Manrope:wght@400;500;600;700;800&display=swap" rel="stylesheet">
@@ -145,9 +145,10 @@
   .think-fold-head svg { transition: transform .18s; }
   .think-fold.open .think-fold-head svg { transform: rotate(180deg); }
   .think-detail-body { color: var(--text-2); font-size: .88rem; line-height: 1.75; white-space: pre-wrap; overflow-wrap: anywhere; }
-  .think-fold-body { display: none; color: var(--text-2); font-size: .87rem; line-height: 1.7; white-space: pre-wrap; margin-top: 8px; overflow-wrap: anywhere; }
+  .think-fold-body { display: block; max-height: 0; opacity: 0; overflow: hidden; color: var(--text-2); font-size: .87rem; line-height: 1.7; white-space: pre-wrap; margin-top: 0; overflow-wrap: anywhere;
+    transition: max-height .28s var(--ease-ios), opacity .2s var(--ease-out), margin-top .22s var(--ease-out); }
   /* 详情里的「思考」段：展开同样限高，否则一整段铺开把参数和结果挤到屏幕外 */
-  .think-fold.open .think-fold-body { display: block; max-height: 260px; max-height: min(38vh, 260px); overflow-y: auto; overscroll-behavior: contain; -webkit-overflow-scrolling: touch; scrollbar-width: thin; }
+  .think-fold.open .think-fold-body { max-height: 260px; max-height: min(38vh, 260px); opacity: 1; margin-top: 8px; overflow-y: auto; overscroll-behavior: contain; -webkit-overflow-scrolling: touch; scrollbar-width: thin; }
   .think-fold.open .think-fold-body::-webkit-scrollbar { width: 4px; }
   .think-fold.open .think-fold-body::-webkit-scrollbar-thumb { background: var(--border-strong); border-radius: 4px; }
 
@@ -397,6 +398,73 @@
   .send-btn,.stop-btn{animation:popIn .2s var(--ease-out)}
   .composer textarea{transition:height .12s var(--ease-out)}
   #messagesView{animation:fadeIn .3s var(--ease-out)}
+
+  /* ===== 第二层：iOS / Telegram 的细节 =====
+     全部只碰 transform / opacity / max-height；不用 filter，老 WebView 也不掉帧。 */
+  @keyframes msgIn{from{opacity:0;transform:translate3d(0,16px,0) scale(.992)}to{opacity:1;transform:none}}
+  @keyframes msgInRight{from{opacity:0;transform:translate3d(12px,12px,0) scale(.99)}to{opacity:1;transform:none}}
+  .msg.enter{animation:msgIn .36s var(--ease-ios) both}
+  .msg.user.enter{animation:msgInRight .32s var(--ease-ios) both}
+
+  /* 手指压在气泡上：轻微内缩，跟 iOS 的按压一致 */
+  .msg{transition:transform .18s var(--ease-out)}
+  .msg:active{transform:scale(.995)}
+
+  /* 操作栏三颗按钮依次浮现（30ms 一档），不是一起“啪”出来 */
+  @keyframes actIn{from{opacity:0;transform:translateY(3px) scale(.94)}to{opacity:1;transform:none}}
+  .msg:last-child .msg-actions .action-btn{animation:actIn .22s var(--ease-ios) both}
+  .msg:last-child .msg-actions .action-btn:nth-child(2){animation-delay:.03s}
+  .msg:last-child .msg-actions .action-btn:nth-child(3){animation-delay:.06s}
+  .msg:last-child .msg-actions .action-btn:nth-child(4){animation-delay:.09s}
+
+  /* chip 切换：只弹一下，不全程放大 */
+  @keyframes chipBump{0%{transform:scale(1)}38%{transform:scale(1.07)}100%{transform:scale(1)}}
+  .chip.bump{animation:chipBump .3s var(--spring-soft)}
+
+  /* 发送键：有字→亮、聚焦→抬、按下→弹射 */
+  .send-btn{transition:transform .2s var(--ease-out),background .2s var(--ease-out),color .2s var(--ease-out),opacity .2s var(--ease-out)}
+  .send-btn:not(:disabled) svg{transform:translateY(-.5px);transition:transform .22s var(--spring-soft)}
+  .send-btn:disabled{opacity:.6;transform:scale(.96)}
+  .composer:focus-within .send-btn:not(:disabled){transform:scale(1.06)}
+  @keyframes sendKick{0%{transform:scale(1)}28%{transform:scale(.86)}62%{transform:scale(1.09)}100%{transform:scale(1)}}
+  .send-btn.kick{animation:sendKick .34s var(--ease-out)}
+
+  /* 生成中：停止键很轻地呼吸一圈，别抢注意力 */
+  @keyframes stopPulse{0%,100%{box-shadow:0 0 0 0 rgba(0,0,0,.16)}60%{box-shadow:0 0 0 6px rgba(0,0,0,0)}}
+  .stop-btn{animation:stopPulse 1.9s var(--ease-out) infinite}
+
+  /* 侧边栏：条目从左边依次滑进来 */
+  @keyframes sideIn{from{opacity:0;transform:translateX(-10px)}to{opacity:1;transform:none}}
+  .sidebar.open .sidebar-item{animation:sideIn .26s var(--ease-ios) both}
+  .sidebar.open .sidebar-item:nth-child(2){animation-delay:.02s}
+  .sidebar.open .sidebar-item:nth-child(3){animation-delay:.04s}
+  .sidebar.open .sidebar-item:nth-child(4){animation-delay:.06s}
+  .sidebar.open .sidebar-item:nth-child(5){animation-delay:.08s}
+  .sidebar.open .sidebar-item:nth-child(6){animation-delay:.1s}
+  .sidebar.open .sidebar-item:nth-child(n+7){animation-delay:.12s}
+
+  /* 顶栏：滚动后才有那道很细的分隔阴影 */
+  .main-header{transition:box-shadow .24s var(--ease-out)}
+  .main-header.scrolled{box-shadow:0 1px 0 rgba(0,0,0,.05),0 6px 18px -10px rgba(0,0,0,.16)}
+
+  /* 输入框聚焦时整块抬 1px，和 iOS 的 focus 反馈一致 */
+  .composer{transition:border-color var(--dur-base) var(--ease-out),box-shadow var(--dur-slow) var(--ease-out),transform var(--dur-base) var(--ease-ios)}
+  .composer:focus-within{transform:translateY(-1px)}
+
+  /* 复制成功：底色闪一下绿，再弹回来 */
+  .copy-mini{transition:background .18s var(--ease-out),color .18s var(--ease-out),transform .16s var(--ease-out)}
+  .copy-mini.done{background:rgba(34,197,94,.14);color:#1f9d55}
+
+  /* “执行中”占位轻轻呼吸，避免死气沉沉的灰字 */
+  @keyframes breathe{0%,100%{opacity:.55}50%{opacity:1}}
+  .loading-dots{animation:breathe 1.8s var(--ease-out) infinite}
+
+  /* 回到底部：箭头有一点点“往下压”的预备动作 */
+  @keyframes btnNudge{from{transform:translateY(-2px)}to{transform:translateY(0)}}
+  .scroll-to-bottom-btn.visible .btn-arrow{animation:btnNudge .26s var(--spring-soft) both}
+
+  /* 附件预览：缩略图一张张弹出来 */
+  .attach-tray .preview{animation:popIn .2s var(--ease-ios) both}
 
   /* 重要：系统开了“减少动态效果”就全部停掉 */
   @media (prefers-reduced-motion: reduce){
@@ -1162,6 +1230,8 @@ chatScroll.addEventListener('scroll', () => {
   const top = chatScroll.scrollTop;
   if (autoScroll && !programmaticScroll && lastScrollTop > 8 && top < lastScrollTop - 2) releaseAutoScroll();
   lastScrollTop = top;
+  const hd = document.querySelector('.main-header');
+  if (hd) hd.classList.toggle('scrolled', top > 4);
   syncScrollButton();
   // 贴顶自动翻页：加两道闸，避免首帧 scrollTop=0 和刚插入后的抖动触发连翻
   // 只在用户自己扒到顶时自动翻；列表本来就短（autoScroll 还在跟随）就不自动拉
@@ -2485,11 +2555,26 @@ function autosizeInput(animate) {
 
 inputEl.oninput = () => { autosizeInput(); };
 inputEl.onkeydown = e => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); if(!sendBtn.disabled) sendMessage(); } };
-composer.onsubmit = e => { e.preventDefault(); sendMessage(); };
+composer.onsubmit = e => {
+  e.preventDefault();
+  if (sendBtn && !sendBtn.disabled) {
+    sendBtn.classList.remove('kick');
+    void sendBtn.offsetWidth;
+    sendBtn.classList.add('kick');
+    setTimeout(() => sendBtn.classList.remove('kick'), 360);
+  }
+  sendMessage();
+};
 stopBtn.onclick = () => cancelCurrentRun();
 
-$('chipSmartSearch').onclick = function() { this.classList.toggle('active'); };
-$('chipAgent').onclick = function() { this.classList.toggle('active'); };
+function chipBump(el) {
+  el.classList.remove('bump');
+  void el.offsetWidth;      // 强制回流，连点也能重新播
+  el.classList.add('bump');
+  setTimeout(() => el.classList.remove('bump'), 340);
+}
+$('chipSmartSearch').onclick = function() { this.classList.toggle('active'); chipBump(this); };
+$('chipAgent').onclick = function() { this.classList.toggle('active'); chipBump(this); };
 
 async function sendMessage() {
   if (!currentSessionId || streaming) return;
