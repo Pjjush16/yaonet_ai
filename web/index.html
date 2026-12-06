@@ -4,7 +4,7 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover, interactive-widget=resizes-content">
 <title>YAONET</title>
-<meta name="yaonet-build" content="2026-12-06-1370">
+<meta name="yaonet-build" content="2026-12-06-1385">
 <link rel="icon" href="/favicon.ico" sizes="any">
 <link rel="apple-touch-icon" href="/apple-touch-icon.png">
 <link href="https://fonts.googleapis.com/css2?family=Manrope:wght@400;500;600;700;800&display=swap" rel="stylesheet">
@@ -629,6 +629,7 @@
     <div class="sidebar-list" id="sidebarList"></div>
     <div class="sidebar-bottom">
       <span class="sidebar-user" id="sidebarUsername" title="当前登录用户"></span>
+      <button class="sidebar-logout" id="accountBtn">账户</button>
       <button class="sidebar-logout" id="logoutBtn">退出</button>
     </div>
   </aside>
@@ -760,13 +761,31 @@
 
 <div class="lightbox" id="lightbox" hidden></div>
 
+<!-- 账户 / 管理面板（共用一层，内容动态渲染） -->
+<div id="panelOverlay" hidden style="position:fixed;left:0;right:0;top:0;height:var(--app-h,100vh);background:rgba(0,0,0,.42);z-index:200;display:flex;align-items:flex-end;justify-content:center">
+  <div id="panelBody" style="background:var(--surface);width:100%;max-width:540px;max-height:88%;overflow:auto;border-radius:18px 18px 0 0;padding:20px 18px calc(20px + env(safe-area-inset-bottom));border-top:1px solid var(--border)"></div>
+</div>
+
 <div id="loginScreen" style="position:fixed;left:0;right:0;top:0;height:var(--app-h,100vh);display:flex;align-items:center;justify-content:center;background:var(--bg);z-index:100">
   <div style="background:var(--surface);padding:30px;border-radius:16px;width:300px;border:1px solid var(--border)">
     <h2 style="text-align:center;margin-bottom:20px;font-weight:800">YAO<span style="color:var(--accent)">NET</span></h2>
-    <input id="loginUser" placeholder="用户名" style="width:100%;padding:10px;margin-bottom:10px;border:1px solid var(--border);border-radius:8px;background:var(--bg);color:var(--text);outline:none">
-    <input id="loginPass" type="password" placeholder="密码" style="width:100%;padding:10px;margin-bottom:15px;border:1px solid var(--border);border-radius:8px;background:var(--bg);color:var(--text);outline:none">
-    <button id="loginBtn" style="width:100%;padding:10px;background:var(--accent);color:var(--bg);border:none;border-radius:8px;font-weight:600;cursor:pointer">登录</button>
-    <div id="loginErr" style="color:red;font-size:12px;text-align:center;margin-top:10px" hidden></div>
+    <div id="loginForm">
+      <input id="loginUser" placeholder="用户名" autocomplete="username" style="width:100%;padding:10px;margin-bottom:10px;border:1px solid var(--border);border-radius:8px;background:var(--bg);color:var(--text);outline:none">
+      <input id="loginPass" type="password" placeholder="密码" autocomplete="current-password" style="width:100%;padding:10px;margin-bottom:15px;border:1px solid var(--border);border-radius:8px;background:var(--bg);color:var(--text);outline:none">
+      <button id="loginBtn" style="width:100%;padding:10px;background:var(--accent);color:var(--bg);border:none;border-radius:8px;font-weight:600;cursor:pointer">登录</button>
+      <div id="loginErr" style="color:red;font-size:12px;text-align:center;margin-top:10px" hidden></div>
+      <div id="loginNote" style="color:var(--muted);font-size:12px;text-align:center;margin-top:10px" hidden></div>
+    </div>
+    <div id="registerForm" hidden>
+      <input id="regUser" placeholder="用户名（3-20 位）" autocomplete="username" style="width:100%;padding:10px;margin-bottom:10px;border:1px solid var(--border);border-radius:8px;background:var(--bg);color:var(--text);outline:none">
+      <input id="regPass" type="password" placeholder="密码（至少 8 位）" autocomplete="new-password" style="width:100%;padding:10px;margin-bottom:10px;border:1px solid var(--border);border-radius:8px;background:var(--bg);color:var(--text);outline:none">
+      <input id="regPass2" type="password" placeholder="再输一次密码" autocomplete="new-password" style="width:100%;padding:10px;margin-bottom:10px;border:1px solid var(--border);border-radius:8px;background:var(--bg);color:var(--text);outline:none">
+      <input id="regInvite" placeholder="邀请码" autocomplete="off" hidden style="width:100%;padding:10px;margin-bottom:10px;border:1px solid var(--border);border-radius:8px;background:var(--bg);color:var(--text);outline:none;text-transform:uppercase">
+      <button id="regBtn" style="width:100%;padding:10px;background:var(--accent);color:var(--bg);border:none;border-radius:8px;font-weight:600;cursor:pointer">注册</button>
+      <div id="regErr" style="color:red;font-size:12px;text-align:center;margin-top:10px" hidden></div>
+      <div id="regNote" style="color:var(--muted);font-size:12px;text-align:center;margin-top:10px" hidden></div>
+    </div>
+    <button id="authSwitch" style="width:100%;margin-top:12px;background:none;border:none;color:var(--muted);font-size:13px;cursor:pointer;padding:6px">注册新账号</button>
     <a class="deploy-link" href="https://github.com/Pjjush16/yaonet_ai" target="_blank" rel="noopener noreferrer"
        title="在 GitHub 查看源码，自己部署一份" style="margin:18px auto 0;display:flex;width:fit-content">
       <svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true" style="width:14px;height:14px"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8z"/></svg>
@@ -1435,23 +1454,311 @@ async function api(path, opts={}) {
   return res;
 }
 
+/* ---- 登录 / 注册 ---- */
+let siteMode = 'approval';
+async function loadSiteMode() {
+  try {
+    const r = await fetch('/api/site', { cache: 'no-store' });
+    const j = await r.json();
+    if (j && j.reg_mode) siteMode = j.reg_mode;
+  } catch (e) {}
+  // closed 模式必须带邀请码，输入框才出现
+  $('regInvite').hidden = siteMode !== 'closed';
+}
+loadSiteMode();
+
+function showAuth(which) {
+  const reg = which === 'register';
+  $('loginForm').hidden = reg;
+  $('registerForm').hidden = !reg;
+  $('authSwitch').textContent = reg ? '已有账号，去登录' : '注册新账号';
+  ['loginErr', 'regErr', 'loginNote', 'regNote'].forEach((id) => { $(id).hidden = true; $(id).textContent = ''; });
+}
+$('authSwitch').onclick = () => showAuth($('loginForm').hidden ? 'login' : 'register');
+
 $('loginBtn').onclick = async () => {
-  const u = $('loginUser').value, p = $('loginPass').value;
+  const u = $('loginUser').value.trim(), p = $('loginPass').value;
   if (!u || !p) return;
   $('loginBtn').textContent = '...';
+  $('loginErr').hidden = true; $('loginNote').hidden = true;
   try {
     const res = await fetch('/api/login', { method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({username:u,password:p}) });
     const j = await res.json();
-    if (!res.ok) throw new Error(j.error);
+    if (!res.ok) {
+      if (j && j.code === 'pending') {
+        $('loginNote').textContent = '账号还在等管理员审核，通过后就能登录';
+        $('loginNote').hidden = false;
+        return;
+      }
+      throw new Error(j.error || '登录失败');
+    }
     token = j.token; username = j.username;
     if (username) localStorage.setItem('yaonet_username', username);
     localStorage.setItem('yaonet_token', token);
     initApp();
   } catch(e) { $('loginErr').textContent = e.message; $('loginErr').hidden = false; }
-  $('loginBtn').textContent = '登录';
+  finally { $('loginBtn').textContent = '登录'; }
+};
+
+$('regBtn').onclick = async () => {
+  const u = $('regUser').value.trim(), p = $('regPass').value, p2 = $('regPass2').value;
+  const invite = $('regInvite').value.trim().toUpperCase();
+  const err = $('regErr'), note = $('regNote');
+  err.hidden = true; note.hidden = true;
+  if (!u || !p) { err.textContent = '用户名和密码都要填'; err.hidden = false; return; }
+  if (p !== p2) { err.textContent = '两次输入的密码不一致'; err.hidden = false; return; }
+  $('regBtn').textContent = '提交中…';
+  try {
+    const res = await fetch('/api/register', { method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({ username: u, password: p, invite }) });
+    const j = await res.json();
+    if (!res.ok) throw new Error(j.error || '注册失败');
+    if (j.status === 'active') {
+      // 开放注册：直接拿账号登录
+      $('loginUser').value = u; $('loginPass').value = p;
+      $('regBtn').textContent = '注册';
+      $('loginBtn').click();
+      return;
+    }
+    note.textContent = '已提交，等管理员审核通过后就能登录';
+    note.hidden = false;
+    $('regBtn').disabled = true;
+  } catch(e) { err.textContent = e.message; err.hidden = false; }
+  finally { $('regBtn').textContent = '注册'; }
 };
 function logout() { token = ''; localStorage.removeItem('yaonet_token'); appScreen.hidden = true; loginScreen.hidden = false; }
 $('logoutBtn').onclick = logout;
+
+/* ==================== 账户 / 管理面板 ==================== */
+const panelOverlay = $('panelOverlay'), panelBody = $('panelBody');
+let isAdmin = false;
+function closePanel() { panelOverlay.hidden = true; }
+panelOverlay.addEventListener('click', (e) => { if (e.target === panelOverlay) closePanel(); });
+function fmtNum(n) {
+  n = Number(n) || 0;
+  if (n >= 1e6) return (n / 1e6).toFixed(2) + 'M';
+  if (n >= 1e3) return (n / 1e3).toFixed(1) + 'k';
+  return String(n);
+}
+const panelInput = 'width:100%;padding:9px 10px;border:1px solid var(--border);border-radius:9px;background:var(--bg);color:var(--text);outline:none;font-size:14px;margin-bottom:8px';
+const panelBtn = 'padding:8px 12px;border-radius:9px;border:1px solid var(--border);background:var(--surface);color:var(--text);font-size:13px;cursor:pointer';
+const panelBtnMain = 'padding:9px 14px;border-radius:9px;border:none;background:var(--accent);color:var(--bg);font-size:13px;font-weight:600;cursor:pointer';
+
+async function openAccountPanel() {
+  panelOverlay.hidden = false;
+  try { closeSidebar(); } catch (e) {}
+  panelBody.innerHTML = '<div style="color:var(--muted);font-size:13px;padding:20px 0;text-align:center">加载中…</div>';
+  let me = {};
+  try {
+    const r = await api('/api/me');
+    if (r.ok) me = await r.json();
+  } catch (e) {}
+  isAdmin = me.role === 'admin';
+  const quota = Number(me.quota || 0);
+  const used = Number(me.used || 0);
+  const pct = quota > 0 ? Math.min(100, Math.round((used / quota) * 100)) : 0;
+  const quotaText = quota < 0 ? '不限' : (quota === 0 ? '未分配' : `${fmtNum(used)} / ${fmtNum(quota)} token`);
+  panelBody.innerHTML = `
+    <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:14px">
+      <div style="font-size:17px;font-weight:700">账户</div>
+      <button id="panelClose" style="${panelBtn}">关闭</button>
+    </div>
+    <div style="font-size:14px;color:var(--muted);margin-bottom:4px">${me.username || username}${isAdmin ? ' · 管理员' : ''}</div>
+    <div style="font-size:12px;color:var(--muted);margin-bottom:6px">本月用量 ${quotaText}${Number(me.quota_requests) > 0 ? ` · ${me.requests || 0} / ${me.quota_requests} 次` : ''}</div>
+    <div style="height:6px;border-radius:999px;background:var(--border);overflow:hidden;margin-bottom:18px">
+      <div style="height:100%;width:${pct}%;background:var(--accent);transition:width .4s ease"></div>
+    </div>
+
+    <div style="font-size:13px;font-weight:600;margin-bottom:8px">自己的模型 Key</div>
+    <div style="font-size:12px;color:var(--muted);margin-bottom:8px;line-height:1.6">
+      填了就用你自己的额度，不占平台配额${me.byok ? `（当前：${me.ai && me.ai.tail || '已配置'}）` : ''}
+    </div>
+    <input id="accAiKey" type="password" placeholder="${me.byok ? '已设置，留空则不修改' : 'sk-…'}" style="${panelInput}">
+    <input id="accAiBase" placeholder="Base URL（可选，如 https://api.openai.com/v1）" value="${me.ai && me.ai.base || ''}" style="${panelInput}">
+    <input id="accAiModel" placeholder="模型名（可选）" value="${me.ai && me.ai.model || ''}" style="${panelInput}">
+    <div style="display:flex;gap:8px;margin-bottom:18px">
+      <button id="accSaveKey" style="${panelBtnMain}">保存</button>
+      ${me.byok ? '<button id="accClearKey" style="' + panelBtn + '">清除</button>' : ''}
+    </div>
+
+    <div style="font-size:13px;font-weight:600;margin-bottom:8px">自己的 InstaBox</div>
+    <div style="font-size:12px;color:var(--muted);margin-bottom:8px;line-height:1.6">
+      每个用户用自己那台机器，互不共享${me.ib && me.ib.has ? `（当前：${me.ib.tail || '已配置'}${me.ib.machine ? ' · ' + me.ib.machine : ''}）` : ''}
+    </div>
+    <input id="accIbKey" type="password" placeholder="${me.ib && me.ib.has ? '已设置，留空则不修改' : 'InstaBox API Key'}" style="${panelInput}">
+    <input id="accIbMachine" placeholder="机器 ID" value="${me.ib && me.ib.machine || ''}" style="${panelInput}">
+    <div style="display:flex;gap:8px;margin-bottom:18px">
+      <button id="accSaveIb" style="${panelBtnMain}">保存</button>
+      ${me.ib && me.ib.has ? '<button id="accClearIb" style="' + panelBtn + '">清除</button>' : ''}
+    </div>
+    ${isAdmin ? '<button id="openAdmin" style="width:100%;' + panelBtn + '">管理员设置</button>' : ''}
+  `;
+  $('panelClose').onclick = closePanel;
+  $('accSaveKey').onclick = async () => {
+    const body = {};
+    const k = $('accAiKey').value.trim();
+    if (k) body.ai_key = k;
+    body.ai_base = $('accAiBase').value.trim();
+    body.ai_model = $('accAiModel').value.trim();
+    if (!k && !body.ai_base && !body.ai_model) return;
+    const r = await api('/api/me/keys', { method: 'POST', body: JSON.stringify(body) });
+    if (r.ok) openAccountPanel(); else alert((await r.json()).error || '保存失败');
+  };
+  if ($('accClearKey')) $('accClearKey').onclick = async () => {
+    const r = await api('/api/me/keys', { method: 'POST', body: JSON.stringify({ clear_ai: true }) });
+    if (r.ok) openAccountPanel();
+  };
+  $('accSaveIb').onclick = async () => {
+    const body = {};
+    const k = $('accIbKey').value.trim();
+    if (k) body.ib_key = k;
+    body.ib_machine = $('accIbMachine').value.trim();
+    if (!k && !body.ib_machine) return;
+    const r = await api('/api/me/keys', { method: 'POST', body: JSON.stringify(body) });
+    if (r.ok) openAccountPanel(); else alert((await r.json()).error || '保存失败');
+  };
+  if ($('accClearIb')) $('accClearIb').onclick = async () => {
+    const r = await api('/api/me/keys', { method: 'POST', body: JSON.stringify({ clear_ib: true }) });
+    if (r.ok) openAccountPanel();
+  };
+  if ($('openAdmin')) $('openAdmin').onclick = openAdminPanel;
+}
+$('accountBtn').onclick = openAccountPanel;
+
+const MODE_LABEL = {
+  closed: ['仅邀请码', '不开放注册，只认管理员发的一次性邀请码'],
+  approval: ['自由注册 + 审批', '谁都能提交，管理员批准后才能用'],
+  open: ['自由注册', '注册完直接用，适合放开的阶段'],
+};
+
+async function openAdminPanel() {
+  panelOverlay.hidden = false;
+  try { closeSidebar(); } catch (e) {}
+  panelBody.innerHTML = '<div style="color:var(--muted);font-size:13px;padding:20px 0;text-align:center">加载中…</div>';
+  let s = {}, u = {}, iv = {};
+  try {
+    const [r1, r2, r3] = await Promise.all([api('/api/admin/settings'), api('/api/admin/users'), api('/api/admin/invites')]);
+    if (!r1.ok) { panelBody.innerHTML = '<div style="color:#c33;font-size:13px">没有管理员权限</div>'; return; }
+    s = await r1.json(); u = await r2.json(); iv = await r3.json();
+  } catch (e) { panelBody.innerHTML = '<div style="color:#c33;font-size:13px">加载失败</div>'; return; }
+
+  const mode = s.reg_mode || 'approval';
+  const users = u.users || [];
+  const pend = users.filter((x) => x.status === 'pending');
+  const invites = iv.invites || [];
+
+  const modeCards = Object.keys(MODE_LABEL).map((k) => `
+    <div data-mode="${k}" style="display:flex;gap:10px;align-items:flex-start;padding:11px 12px;border:1px solid ${k === mode ? 'var(--accent)' : 'var(--border)'};border-radius:11px;margin-bottom:8px;cursor:pointer;background:${k === mode ? 'color-mix(in srgb, var(--accent) 8%, transparent)' : 'transparent'}">
+      <div style="width:16px;height:16px;border-radius:50%;border:2px solid ${k === mode ? 'var(--accent)' : 'var(--border)'};margin-top:1px;flex:none;display:flex;align-items:center;justify-content:center">
+        ${k === mode ? '<div style="width:8px;height:8px;border-radius:50%;background:var(--accent)"></div>' : ''}
+      </div>
+      <div>
+        <div style="font-size:14px;font-weight:600">${MODE_LABEL[k][0]}</div>
+        <div style="font-size:12px;color:var(--muted);margin-top:2px">${MODE_LABEL[k][1]}</div>
+      </div>
+    </div>`).join('');
+
+  const pendingHtml = pend.length ? pend.map((x) => `
+    <div style="display:flex;align-items:center;gap:8px;padding:9px 0;border-bottom:1px solid var(--border)">
+      <div style="flex:1;font-size:14px">${x.username}</div>
+      <button data-approve="${x.id}" style="${panelBtnMain}">通过</button>
+      <button data-reject="${x.id}" style="${panelBtn}">拒绝</button>
+    </div>`).join('') : '<div style="font-size:12px;color:var(--muted);padding:6px 0 10px">没有待审核的</div>';
+
+  const userRows = users.map((x) => `
+    <div style="display:flex;align-items:center;gap:8px;padding:9px 0;border-bottom:1px solid var(--border)">
+      <div style="flex:1;min-width:0">
+        <div style="font-size:14px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${x.username}${x.role === 'admin' ? ' · 管理员' : ''}</div>
+        <div style="font-size:11px;color:var(--muted)">${x.status === 'active' ? '正常' : x.status === 'pending' ? '待审核' : '已停用'} · ${x.byok ? '自带Key' : (x.quota < 0 ? '不限' : fmtNum(x.quota) + '额度')} · 已用 ${fmtNum(x.used)}${x.own_box ? ' · 自有沙箱' : ''}</div>
+      </div>
+      <button data-quota="${x.id}" style="${panelBtn}">额度</button>
+      ${x.id === u.me ? '' : `<button data-toggle="${x.id}:${x.status === 'active' ? 'disabled' : 'active'}" style="${panelBtn}">${x.status === 'active' ? '停用' : '启用'}</button>`}
+    </div>`).join('');
+
+  const inviteRows = invites.length ? invites.map((x) => `
+    <div style="display:flex;align-items:center;gap:8px;padding:8px 0;border-bottom:1px solid var(--border)">
+      <div style="font-family:ui-monospace,monospace;font-size:13px;flex:1">${x.code}</div>
+      <div style="font-size:11px;color:var(--muted)">${x.used_by ? '已使用' : (x.expires_at && x.expires_at < Date.now() ? '已过期' : '可用')}</div>
+      ${!x.used_by ? `<button data-delinv="${x.code}" style="${panelBtn}">删除</button>` : ''}
+    </div>`).join('') : '<div style="font-size:12px;color:var(--muted);padding:6px 0">还没有邀请码</div>';
+
+  panelBody.innerHTML = `
+    <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:14px">
+      <div style="font-size:17px;font-weight:700">管理员设置</div>
+      <div style="display:flex;gap:8px">
+        <button id="adminBack" style="${panelBtn}">账户</button>
+        <button id="panelClose2" style="${panelBtn}">关闭</button>
+      </div>
+    </div>
+
+    <div style="font-size:13px;font-weight:600;margin-bottom:8px">注册方式</div>
+    ${modeCards}
+
+    <div style="font-size:13px;font-weight:600;margin:18px 0 8px">待审核（${pend.length}）</div>
+    ${pendingHtml}
+
+    <div style="font-size:13px;font-weight:600;margin:18px 0 8px">所有用户（${users.length}）</div>
+    ${userRows}
+
+    <div style="display:flex;align-items:center;justify-content:space-between;margin:18px 0 8px">
+      <div style="font-size:13px;font-weight:600">邀请码</div>
+      <button id="genInvite" style="${panelBtn}">生成 5 个</button>
+    </div>
+    ${inviteRows}
+  `;
+  $('panelClose2').onclick = closePanel;
+  $('adminBack').onclick = openAccountPanel;
+
+  panelBody.querySelectorAll('[data-mode]').forEach((el) => {
+    el.onclick = async () => {
+      await api('/api/admin/settings', { method: 'POST', body: JSON.stringify({ reg_mode: el.dataset.mode }) });
+      openAdminPanel();
+    };
+  });
+  panelBody.querySelectorAll('[data-approve]').forEach((el) => {
+    el.onclick = async () => {
+      const q = prompt('给这个用户每月多少 token 额度？（留空 = 20 万，-1 = 不限）', '200000');
+      if (q === null) return;
+      const quota = q.trim() === '' ? 200000 : Number(q);
+      await api('/api/admin/users/update', { method: 'POST', body: JSON.stringify({ id: el.dataset.approve, status: 'active', quota_tokens: quota }) });
+      openAdminPanel();
+    };
+  });
+  panelBody.querySelectorAll('[data-reject]').forEach((el) => {
+    el.onclick = async () => {
+      await api('/api/admin/users/update', { method: 'POST', body: JSON.stringify({ id: el.dataset.reject, status: 'disabled' }) });
+      openAdminPanel();
+    };
+  });
+  panelBody.querySelectorAll('[data-quota]').forEach((el) => {
+    el.onclick = async () => {
+      const q = prompt('新的月度 token 额度（-1 = 不限，0 = 停用额度）', '200000');
+      if (q === null || q.trim() === '') return;
+      await api('/api/admin/users/update', { method: 'POST', body: JSON.stringify({ id: el.dataset.quota, quota_tokens: Number(q) }) });
+      openAdminPanel();
+    };
+  });
+  panelBody.querySelectorAll('[data-toggle]').forEach((el) => {
+    el.onclick = async () => {
+      const [id, status] = el.dataset.toggle.split(':');
+      await api('/api/admin/users/update', { method: 'POST', body: JSON.stringify({ id, status }) });
+      openAdminPanel();
+    };
+  });
+  panelBody.querySelectorAll('[data-delinv]').forEach((el) => {
+    el.onclick = async () => {
+      await api('/api/admin/invites/' + encodeURIComponent(el.dataset.delinv), { method: 'DELETE' });
+      openAdminPanel();
+    };
+  });
+  $('genInvite').onclick = async () => {
+    const r = await api('/api/admin/invites', { method: 'POST', body: JSON.stringify({ count: 5, days: 30 }) });
+    if (r.ok) {
+      const j = await r.json();
+      alert('已生成：\n' + (j.codes || []).join('\n'));
+      openAdminPanel();
+    }
+  };
+}
 
 // 刷新后 token 还在、username 变量已经丢了：先垫缓存里的名字，再从 /api/me 拿权威值
 async function restoreUsername() {

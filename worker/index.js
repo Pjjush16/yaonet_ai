@@ -592,6 +592,23 @@ export class AgentWorkflow extends WorkflowEntrypoint {
     let convo = Array.isArray(st.messages) ? st.messages : [];
     if (!convo.length) throw new Error('empty_state');
 
+    // 用户自带密钥：LLM 走他的上游，沙箱走他的机器（都从 users 表解出来，不落 run state）
+    let genv = env;
+    let box = null;
+    if (st.uid) {
+      try {
+        const me = await env.DB.prepare('SELECT ai_key, ai_base, ai_model, ib_key, ib_machine FROM users WHERE id = ?').bind(st.uid).first();
+        if (me && me.ai_key) {
+          const k = await decryptSecret(env, me.ai_key);
+          if (k) genv = { ...env, AI_API_KEY: k, AI_BASE_URL: me.ai_base || env.AI_BASE_URL, AI_MODEL: me.ai_model || env.AI_MODEL };
+        }
+        if (me && me.ib_key) {
+          const bk = await decryptSecret(env, me.ib_key);
+          if (bk) box = { key: bk, machine: me.ib_machine || '' };
+        }
+      } catch (e) {}
+    }
+
     let acc = String(st.acc || '');
     let rAcc = String(st.rAcc || '');
     let tCalls = Array.isArray(st.tCalls) ? st.tCalls : [];
@@ -707,7 +724,7 @@ export class AgentWorkflow extends WorkflowEntrypoint {
           };
           const timer = canStream ? setInterval(flush, 600) : null;
 
-          const call = async (msgs) => streamCompletion(withAgentRuntimeGuard(msgs), env, {
+          const call = async (msgs) => streamCompletion(withAgentRuntimeGuard(msgs), genv, {
             tools: activeTools,
             onDelta: (d) => { text += d; push('text', d); },
             onReasoning: (r) => { reason += r; push('reason', r); },
@@ -847,7 +864,7 @@ export class AgentWorkflow extends WorkflowEntrypoint {
                 const out = await step.do(`tool-${round}-${i}`, { retries: { limit: 1, delay: '2 seconds' } }, async () => {
                   let r;
                   if (name === 'web_search') r = await searchDuckDuckGo(args.query, env);
-                  else if (agentMode) r = await executeInstaBoxTool(env, name, args, new AbortController().signal);
+                  else if (agentMode) r = await executeInstaBoxTool(env, name, args, new AbortController().signal, box);
                   else r = '未知工具';
                   const som = (name === 'computer') ? lastSom : null;
                   return { result: typeof r === 'string' ? r : JSON.stringify(r), som };
@@ -1002,11 +1019,22 @@ export default {
     if (request.method === 'OPTIONS') return new Response(null, { status: 204, headers: corsHeaders() });
 
     if (path === '/api/login' && request.method === 'POST') return handleLogin(request, env);
+    if (path === '/api/register' && request.method === 'POST') return handleRegister(request, env);
+    if (path === '/api/site' && request.method === 'GET') return handleSiteInfo(request, env);
+    if (path === '/api/admin/users' && request.method === 'GET') return requireAdmin(request, env, handleAdminUsers);
+    if (path === '/api/admin/settings' && request.method === 'GET') return requireAdmin(request, env, handleAdminSettings);
+    if (path === '/api/admin/settings' && request.method === 'POST') return requireAdmin(request, env, handleAdminSettingsUpdate);
+    if (path === '/api/admin/invites' && request.method === 'GET') return requireAdmin(request, env, handleAdminInvites);
+    if (path === '/api/admin/invites' && request.method === 'POST') return requireAdmin(request, env, handleAdminInviteCreate);
+    if (path.startsWith('/api/admin/invites/') && request.method === 'DELETE') return requireAdmin(request, env, handleAdminInviteDelete);
+    if (path === '/api/admin/users/update' && request.method === 'POST') return requireAdmin(request, env, handleAdminUserUpdate);
     if (path === '/api/chat/cancel' && request.method === 'POST') {
-      return withAuth(request, env, async (req, env) => {
+      return withAuth(request, env, async (req, env, auth) => {
         let b = {};
         try { b = await req.json(); } catch (e) {}
         const sid = String(b.session_id || '');
+        await ensureUserSchema(env);
+        if (!(await assertSessionOwner(env, sid, auth && auth.uid))) return json({ error: '无权操作' }, 403, req, env);
         let canceledRuns = 0;
         try {
           await ensureAgentRunTable(env);
@@ -1026,7 +1054,7 @@ export default {
     if (path === '/api/agent/status' && request.method === 'GET') return withAuth(request, env, handleAgentStatus);
     if (path === '/api/agent/run' && request.method === 'GET') return withAuth(request, env, handleAgentRunInfo);
     if (path === '/api/version' && request.method === 'GET') {
-      return json({ build: '2026-12-06-1370' });
+      return json({ build: '2026-12-06-1385' });
     }
     if (path === '/api/models' && request.method === 'GET') return handleModels(request, env);
     if (path === '/api/diag/tools' && request.method === 'GET') return handleDiagTools(request, env);
@@ -1042,6 +1070,7 @@ export default {
     if (path === '/api/sessions' && request.method === 'POST') return withAuth(request, env, handleCreateSession);
     if (path.startsWith('/api/sessions/') && request.method === 'DELETE') return withAuth(request, env, handleDeleteSession);
     if (path === '/api/me' && request.method === 'GET') return withAuth(request, env, handleMe);
+    if (path === '/api/me/keys' && request.method === 'POST') return withAuth(request, env, handleUpdateKeys);
     if (path === '/api/messages/sync' && request.method === 'GET') return withAuth(request, env, handleSyncMessages);
     if (path === '/api/messages/page' && request.method === 'GET') return withAuth(request, env, handleSyncMessages);
     if (path.startsWith('/api/messages') && request.method === 'GET') return withAuth(request, env, handleGetMessages);
@@ -1321,7 +1350,7 @@ async function handleTTS(request, env) {
 
 /* ==================== /api/tts/token（一次性短期令牌） ==================== */
 async function handleTtsToken(request, env, auth) {
-  const token = await signToken({ username: auth.username, scope: 'tts' }, env, TTS_TOKEN_TTL_MS);
+  const token = await signToken({ uid: auth.uid, username: auth.username, scope: 'tts' }, env, TTS_TOKEN_TTL_MS);
   return json({ token, expires_in: Math.floor(TTS_TOKEN_TTL_MS / 1000) }, 200, request, env);
 }
 
@@ -1614,6 +1643,218 @@ async function ensureInstaboxLease(env, trigger) {
   return ibLeaseTask;
 }
 
+/* ==================== 用户体系 ==================== */
+// 单账号时代只有 LOGIN_USERNAME / LOGIN_PASSWORD 两个环境变量，其实是个共享口令；
+// 现在改成查 users 表。密码走 PBKDF2-SHA256（WebCrypto 自带），存 pbkdf2$iter$salt$hash。
+let userSchemaReady = false;
+const DEFAULT_USER_QUOTA = 200000;      // 新用户默认月度 token 额度，0 = 不限
+
+function b64(buf) { return btoa(String.fromCharCode(...new Uint8Array(buf))); }
+function unb64(s) { return Uint8Array.from(atob(s), (c) => c.charCodeAt(0)); }
+function randHex(len) {
+  const a = new Uint8Array(len);
+  crypto.getRandomValues(a);
+  return Array.from(a).map((b) => b.toString(16).padStart(2, '0')).join('');
+}
+async function pbkdf2Hash(password, saltBuf, iter) {
+  const key = await crypto.subtle.importKey('raw', new TextEncoder().encode(password), 'PBKDF2', false, ['deriveBits']);
+  const bits = await crypto.subtle.deriveBits({ name: 'PBKDF2', salt: saltBuf, iterations: iter, hash: 'SHA-256' }, key, 256);
+  return b64(bits);
+}
+async function hashPassword(password) {
+  const salt = new Uint8Array(16);
+  crypto.getRandomValues(salt);
+  const iter = 100000;
+  return ['pbkdf2', iter, b64(salt), await pbkdf2Hash(password, salt, iter)].join('$');
+}
+async function verifyPassword(password, stored) {
+  const parts = String(stored || '').split('$');
+  if (parts.length !== 4 || parts[0] !== 'pbkdf2') return false;
+  const iter = Number(parts[1]) || 0;
+  if (iter < 1000) return false;
+  const h = await pbkdf2Hash(password, unb64(parts[2]), iter);
+  return timingSafeEqual(h, parts[3]);
+}
+function monthKey(ts) {
+  const d = new Date(ts == null ? Date.now() : ts);
+  return d.getUTCFullYear() + '-' + String(d.getUTCMonth() + 1).padStart(2, '0');
+}
+
+async function ensureUserSchema(env) {
+  if (userSchemaReady) return;
+  await env.DB.prepare(`CREATE TABLE IF NOT EXISTS users (
+    id TEXT PRIMARY KEY,
+    username TEXT NOT NULL UNIQUE,
+    pass_hash TEXT NOT NULL,
+    role TEXT NOT NULL DEFAULT 'user',
+    status TEXT NOT NULL DEFAULT 'pending',
+    quota_tokens INTEGER NOT NULL DEFAULT 0,
+    quota_requests INTEGER NOT NULL DEFAULT 0,
+    created_at INTEGER NOT NULL,
+    last_login INTEGER,
+    month_key TEXT,
+    month_tokens INTEGER NOT NULL DEFAULT 0,
+    month_requests INTEGER NOT NULL DEFAULT 0,
+    ai_key TEXT,
+    ai_base TEXT,
+    ai_model TEXT,
+    ib_key TEXT,
+    ib_machine TEXT
+  )`).run();
+  // 新部署时库可能是空的：先把基础表补出来（线上已有则跳过，不会动现有数据）
+  await env.DB.prepare(`CREATE TABLE IF NOT EXISTS sessions (
+    id TEXT PRIMARY KEY, title TEXT, created_at INTEGER, updated_at INTEGER, user_id TEXT
+  )`).run();
+  await env.DB.prepare(`CREATE TABLE IF NOT EXISTS messages (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT NOT NULL, role TEXT NOT NULL,
+    content TEXT, reasoning_content TEXT, tool_calls TEXT, image_data TEXT,
+    created_at INTEGER, size_bytes INTEGER DEFAULT 0, agent_mode INTEGER DEFAULT 0,
+    run_id TEXT, user_id TEXT
+  )`).run();
+  for (const col of ['size_bytes INTEGER DEFAULT 0', 'agent_mode INTEGER DEFAULT 0', 'run_id TEXT']) {
+    try { await env.DB.prepare(`ALTER TABLE messages ADD COLUMN ${col}`).run(); } catch (e) {}
+  }
+  await env.DB.prepare(`CREATE TABLE IF NOT EXISTS storage_stats (id INTEGER PRIMARY KEY, total_bytes INTEGER DEFAULT 0)`).run();
+  await env.DB.prepare('INSERT OR IGNORE INTO storage_stats (id, total_bytes) VALUES (1, 0)').run();
+  await env.DB.prepare('CREATE INDEX IF NOT EXISTS idx_messages_session ON messages (session_id, id)').run();
+
+  // SQLite 的 ADD COLUMN 没有 IF NOT EXISTS，只能吞异常
+  for (const t of ['sessions', 'agent_runs', 'messages']) {
+    try { await env.DB.prepare(`ALTER TABLE ${t} ADD COLUMN user_id TEXT`).run(); } catch (e) {}
+  }
+  for (const col of ['quota_requests INTEGER NOT NULL DEFAULT 0', 'ai_key TEXT', 'ai_base TEXT', 'ai_model TEXT', 'ib_key TEXT', 'ib_machine TEXT']) {
+    try { await env.DB.prepare(`ALTER TABLE users ADD COLUMN ${col}`).run(); } catch (e) {}
+  }
+  await env.DB.prepare(`CREATE TABLE IF NOT EXISTS app_settings (
+    k TEXT PRIMARY KEY,
+    v TEXT NOT NULL
+  )`).run();
+  await env.DB.prepare(`CREATE TABLE IF NOT EXISTS invites (
+    code TEXT PRIMARY KEY,
+    created_by TEXT,
+    created_at INTEGER,
+    used_by TEXT,
+    used_at INTEGER,
+    expires_at INTEGER,
+    note TEXT
+  )`).run();
+  try { await env.DB.prepare('CREATE INDEX IF NOT EXISTS idx_sessions_user ON sessions (user_id, updated_at)').run(); } catch (e) {}
+  try { await env.DB.prepare('CREATE INDEX IF NOT EXISTS idx_runs_user ON agent_runs (user_id)').run(); } catch (e) {}
+
+  // 首次启动：把原来的单账号提拔成管理员，历史数据全部挂到它名下
+  const n = Number((await env.DB.prepare('SELECT COUNT(*) AS n FROM users').first() || {}).n || 0);
+  if (!n) {
+    const uname = String(env.LOGIN_USERNAME || '').trim();
+    const pwd = String(env.LOGIN_PASSWORD || '');
+    if (uname && pwd) {
+      await env.DB.prepare('INSERT INTO users (id, username, pass_hash, role, status, quota_tokens, quota_requests, created_at) VALUES (?,?,?,?,?,?,?,?)')
+        .bind('u_' + randHex(8), uname, await hashPassword(pwd), 'admin', 'active', -1, 0, Date.now()).run();
+    }
+  }
+  const admin = await env.DB.prepare("SELECT id FROM users WHERE role = 'admin' ORDER BY created_at ASC LIMIT 1").first();
+  if (admin && admin.id) {
+    try { await env.DB.prepare('UPDATE sessions SET user_id = ? WHERE user_id IS NULL').bind(admin.id).run(); } catch (e) {}
+    try { await env.DB.prepare('UPDATE agent_runs SET user_id = ? WHERE user_id IS NULL').bind(admin.id).run(); } catch (e) {}
+    try { await env.DB.prepare('UPDATE messages SET user_id = ? WHERE user_id IS NULL').bind(admin.id).run(); } catch (e) {}
+  }
+  userSchemaReady = true;
+}
+
+/* ---- 用户自带密钥（AES-GCM 加密后落库，接口只回显尾号） ---- */
+async function secretAesKey(env) {
+  const raw = String(env.AUTH_SECRET || 'fallback-key');
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode('yaonet-user-secret:' + raw));
+  return crypto.subtle.importKey('raw', digest, { name: 'AES-GCM' }, false, ['encrypt', 'decrypt']);
+}
+async function encryptSecret(env, plain) {
+  const text = String(plain || '').trim();
+  if (!text) return '';
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const ct = await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, await secretAesKey(env), new TextEncoder().encode(text));
+  return 'v1:' + b64(iv) + ':' + b64(ct);
+}
+async function decryptSecret(env, blob) {
+  if (!blob) return '';
+  const p = String(blob).split(':');
+  if (p.length !== 3 || p[0] !== 'v1') return '';
+  try {
+    const pt = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: unb64(p[1]) }, await secretAesKey(env), unb64(p[2]));
+    return new TextDecoder().decode(pt);
+  } catch (e) { return ''; }
+}
+function tailOf(s) { const v = String(s || ''); return v ? '…' + v.slice(-4) : ''; }
+
+/* ---- 站点级设置（注册策略等），存 app_settings ---- */
+const REG_MODES = ['closed', 'approval', 'open'];
+async function getSetting(env, key, def) {
+  try {
+    const row = await env.DB.prepare('SELECT v FROM app_settings WHERE k = ?').bind(key).first();
+    return row && row.v != null ? String(row.v) : def;
+  } catch (e) { return def; }
+}
+async function setSetting(env, key, val) {
+  await env.DB.prepare('INSERT INTO app_settings (k, v) VALUES (?, ?) ON CONFLICT(k) DO UPDATE SET v = excluded.v')
+    .bind(key, String(val)).run();
+}
+
+// 会话归属：找不到 session 或不是本人 → 统一 403，不暴露“存在但不是你的”
+async function assertSessionOwner(env, sessionId, uid) {
+  if (!uid) return false;
+  const row = await env.DB.prepare('SELECT user_id FROM sessions WHERE id = ?').bind(sessionId).first();
+  if (!row) return false;
+  return !row.user_id || row.user_id === uid;   // 无归属的老数据放行（已被迁移认领）
+}
+
+async function currentUser(env, auth) {
+  if (!auth || !auth.uid) return null;
+  return await env.DB.prepare('SELECT * FROM users WHERE id = ?').bind(auth.uid).first();
+}
+
+// 用户自带模型 key 时，额度归他自己的上游账户管，我们只记账不拦截
+async function userOwnAiKey(env, u) {
+  if (!u || !u.ai_key) return '';
+  return await decryptSecret(env, u.ai_key);
+}
+
+async function checkUserQuota(env, auth) {
+  const u = await currentUser(env, auth);
+  if (!u) return { ok: false, msg: '账号不存在，请重新登录' };
+  if (u.status !== 'active') return { ok: false, msg: '账号状态异常，请联系管理员' };
+  if (await userOwnAiKey(env, u)) return { ok: true, byok: true, user: u };
+
+  const mk = monthKey();
+  const qTokens = Number(u.quota_tokens || 0);
+  const qReq = Number(u.quota_requests || 0);
+  const usedTokens = u.month_key === mk ? Number(u.month_tokens || 0) : 0;
+  const usedReq = u.month_key === mk ? Number(u.month_requests || 0) : 0;
+
+  if (qTokens === 0 && qReq === 0) return { ok: false, msg: '管理员还没有给你分配额度，先联系管理员开一下' };
+  if (qTokens > 0 && usedTokens >= qTokens) return { ok: false, msg: `本月 token 额度已用完（${usedTokens} / ${qTokens}），下月 1 日重置` };
+  if (qReq > 0 && usedReq >= qReq) return { ok: false, msg: `本月请求次数已用完（${usedReq} / ${qReq}），下月 1 日重置` };
+  return { ok: true, byok: false, user: u };
+}
+
+// 记一次调用。tokens 是估算值（见 estimateTokens），月度键变了就归零重算
+async function chargeUserTokens(env, uid, tokens) {
+  if (!uid) return;
+  const mk = monthKey();
+  const t = Math.max(0, Math.round(tokens || 0));
+  try {
+    await env.DB.prepare(`UPDATE users SET
+        month_tokens = CASE WHEN month_key = ? THEN month_tokens + ? ELSE ? END,
+        month_requests = CASE WHEN month_key = ? THEN month_requests + 1 ELSE 1 END,
+        month_key = ?
+      WHERE id = ?`).bind(mk, t, t, mk, mk, uid).run();
+  } catch (e) {}
+}
+
+// 没有上游 usage 可依赖（流式默认不返回），按字符数估算：中英混排 ≈ 0.6 token/字符
+function estimateTokens(...texts) {
+  let chars = 0;
+  for (const t of texts) if (t) chars += String(t).length;
+  return Math.max(1, Math.ceil(chars * 0.6));
+}
+
 /* ==================== 持久等待的运行状态 ==================== */
 let agentRunTableReady = false;
 let lastAgentEventCleanupAt = 0;
@@ -1704,18 +1945,29 @@ async function getRunStatus(env, runId) {
   } catch (e) { return 'error'; }
 }
 
-async function createWorkflowRun(env, runId, sessionId, stateObj) {
+async function createWorkflowRun(env, runId, sessionId, stateObj, userId) {
   await ensureAgentRunTable(env);
+  if (userId) { try { await env.DB.prepare('ALTER TABLE agent_runs ADD COLUMN user_id TEXT').run(); } catch (e) {} }
   const now = Date.now();
   const owner = crypto.randomUUID();
   // UPSERT 而不是 INSERT OR REPLACE：REPLACE 会整行删了重插，把 message_id 冲掉。
   await env.DB.prepare(`INSERT INTO agent_runs
-    (id, session_id, status, state, wake_at, created_at, updated_at, owner)
-    VALUES (?, ?, 'queued', ?, NULL, ?, ?, ?)
+    (id, session_id, status, state, wake_at, created_at, updated_at, owner, user_id)
+    VALUES (?, ?, 'queued', ?, NULL, ?, ?, ?, ?)
     ON CONFLICT(id) DO UPDATE SET status = 'queued', state = excluded.state,
-      updated_at = excluded.updated_at, owner = excluded.owner`)
-    .bind(runId, sessionId, JSON.stringify(stateObj), now, now, owner).run();
+      updated_at = excluded.updated_at, owner = excluded.owner, user_id = excluded.user_id`)
+    .bind(runId, sessionId, JSON.stringify(stateObj), now, now, owner, userId || null).run();
   return owner;
+}
+
+// run 归属：没有 user_id 的历史 run 视为管理员遗留，放行
+async function assertRunOwner(env, runId, uid) {
+  if (!uid) return true;
+  try {
+    const row = await env.DB.prepare('SELECT user_id FROM agent_runs WHERE id = ?').bind(runId).first();
+    if (!row) return true;   // 由调用方自己处理 404
+    return !row.user_id || row.user_id === uid;
+  } catch (e) { return true; }
 }
 
 async function streamWorkflowRun(runId, env) {
@@ -1813,10 +2065,12 @@ async function finishRun(env, runId, status) {
   } catch (e) {}
 }
 
-async function handleAgentRunInfo(request, env) {
+async function handleAgentRunInfo(request, env, auth) {
   const url = new URL(request.url);
   const sessionId = String(url.searchParams.get('session_id') || '');
   if (!sessionId) return json({ error: 'missing session_id' }, 400, request, env);
+  await ensureUserSchema(env);
+  if (!(await assertSessionOwner(env, sessionId, auth && auth.uid))) return json({ error: '无权查看' }, 403, request, env);
   try {
     await ensureAgentRunTable(env);
     let row = await env.DB.prepare(`SELECT id, status, created_at, updated_at, message_id
@@ -1849,11 +2103,13 @@ async function handleAgentStream(request, env) {
 
 // 增量拉事件（短轮询）。长 SSE 在免费版里每 0.8 秒一次 D1 查询，40 秒左右就会撞满单次
 // invocation 的 subrequest 上限；拆成独立请求后，每次请求各自计数，也能用 after 游标只取增量。
-async function handleAgentEvents(request, env) {
+async function handleAgentEvents(request, env, auth) {
   const url = new URL(request.url);
   const runId = String(url.searchParams.get('run_id') || '');
   const after = Number(url.searchParams.get('after') || 0) || 0;
   if (!runId) return json({ error: 'missing run_id' }, 400, request, env);
+  await ensureUserSchema(env);
+  if (!(await assertRunOwner(env, runId, auth && auth.uid))) return json({ error: '无权查看' }, 403, request, env);
   try {
     await ensureAgentRunTable(env);
     const { results } = await env.DB.prepare(
@@ -1869,10 +2125,12 @@ async function handleAgentEvents(request, env) {
   }
 }
 
-async function handleAgentStatus(request, env) {
+async function handleAgentStatus(request, env, auth) {
   const url = new URL(request.url);
   const runId = String(url.searchParams.get('run_id') || '');
   if (!runId) return json({ error: 'missing run_id' }, 400, request, env);
+  await ensureUserSchema(env);
+  if (!(await assertRunOwner(env, runId, auth && auth.uid))) return json({ error: '无权查看' }, 403, request, env);
   try {
     await ensureAgentRunTable(env);
     const row = await env.DB.prepare('SELECT id, session_id, status, wake_at, updated_at FROM agent_runs WHERE id = ?')
@@ -1967,7 +2225,8 @@ async function handleAgentResume(request, env, ctx) {
           b.result = rr.length > 2000 ? rr.slice(0, 2000) + '…（已截断，原文只保留在当轮）' : rr;
         }
       },
-      onDurableWait
+      onDurableWait,
+      { uid: String(state.uid || '') }
     );
     if (acc.trim() || rAcc.trim() || tCalls.length) {
       await insertAssistantMessage(env, sessionId, acc || '', rAcc || '', JSON.stringify({ v: 2, tools: tCalls, timeline }), agentMode, runId);
@@ -1994,9 +2253,27 @@ async function handleChat(request, env, auth, ctx) {
   const sessionId = String(body.session_id || '');
   if (!sessionId) return json({ error: '缺少 session_id' }, 400, request, env);
 
+  await ensureUserSchema(env);
+  if (!(await assertSessionOwner(env, sessionId, auth && auth.uid))) {
+    return json({ error: '无权使用这个会话' }, 403, request, env);
+  }
+  const quota = await checkUserQuota(env, auth);
+  if (!quota.ok) return json({ error: quota.msg, code: 'quota' }, 429, request, env);
+
+  const me = quota.user;
+  const ownAiKey = quota.byok ? String(me.ai_key ? await decryptSecret(env, me.ai_key) : '') : '';
+  // 自带 key 就整套换成他的上游（base/model 可单独覆盖），额度归他自己
+  const genv = ownAiKey
+    ? { ...env, AI_API_KEY: ownAiKey, AI_BASE_URL: me.ai_base || env.AI_BASE_URL, AI_MODEL: me.ai_model || env.AI_MODEL }
+    : env;
+  // 自带 InstaBox 的用户走自己的机器，不共享平台那台
+  const ownBox = me.ib_key ? { key: await decryptSecret(env, me.ib_key), machine: me.ib_machine || '' } : null;
+
   const allowed = String(env.AVAILABLE_MODELS || env.AI_MODEL || '').split(',').map((s) => s.trim()).filter(Boolean);
   const reqModel = String(body.model || '').trim();
-  const model = allowed.includes(reqModel) ? reqModel : (env.AI_MODEL || allowed[0]);
+  const model = ownAiKey
+    ? (me.ai_model || reqModel || String(genv.AI_MODEL || ''))
+    : (allowed.includes(reqModel) ? reqModel : (env.AI_MODEL || allowed[0]));
 
   const searchEnabled = body.search_enabled !== false;
   const agentMode = body.agent_mode === true;
@@ -2011,7 +2288,7 @@ async function handleChat(request, env, auth, ctx) {
   const userText = extractText(lastUser.content);
   const userImages = extractImages(lastUser.content);
 
-  if (agentMode && !env.INSTABOX_API_KEY) {
+  if (agentMode && !env.INSTABOX_API_KEY && !ownBox) {
     return json({ error: 'client_offline' }, 503, request, env);
   }
 
@@ -2037,10 +2314,11 @@ async function handleChat(request, env, auth, ctx) {
     let sysMsg = AGENT_SYSTEM_PROMPT + '\n\n' + buildToolCatalog(searchEnabled ? [...AGENT_TOOLS, ...SEARCH_TOOLS] : AGENT_TOOLS);
     const wfMessages = [{ role: 'system', content: sysMsg }, ...trimHistoryImages(cleanHistory)];
     const runId = crypto.randomUUID();
+    // 只带 uid，不带密钥：run state 会落到 D1，密钥必须留在 users 表里加密存
     const runOwner = await createWorkflowRun(env, runId, sessionId, {
-      v: 1, runId, sessionId, model, searchEnabled, agentMode: true,
+      v: 1, runId, sessionId, model, searchEnabled, agentMode: true, uid: auth.uid,
       messages: wfMessages, acc: '', rAcc: '', tCalls: [], timeline: [],
-    });
+    }, auth && auth.uid);
     try {
       await env.AGENT_WORKFLOW.create({ params: { runId, owner: runOwner } });
     } catch (e) {
@@ -2156,7 +2434,8 @@ async function handleChat(request, env, auth, ctx) {
             b.result = r.length > 2000 ? r.slice(0, 2000) + '…（已截断，原文只保留在当轮）' : r;
           }
         },
-        onDurableWait
+        onDurableWait,
+        { uid: auth && auth.uid ? String(auth.uid) : '' }
       );
       success = true;
     } catch (e) {
@@ -2227,8 +2506,25 @@ function normalizeToolCall(activeTools, rawName, rawArgs) {
 }
 
 let visionOk = true; // 上游是否接受图片输入（被拒一次后置 false）
-async function runAgent(messages, env, ctx, emit, signal, model, searchEnabled, agentMode, onText, onReasoning, onTool, onToolDone, onDurableWait) {
+async function runAgent(messages, env, ctx, emit, signal, model, searchEnabled, agentMode, onText, onReasoning, onTool, onToolDone, onDurableWait, opts = {}) {
   const convo = messages.slice();
+  const uid = String(opts.uid || '');
+  // 用户自带模型 key 时，整个 agent 循环都打到他自己的上游
+  let genv = env;
+  let box = null;
+  if (uid) {
+    try {
+      const me = await env.DB.prepare('SELECT ai_key, ai_base, ai_model, ib_key, ib_machine FROM users WHERE id = ?').bind(uid).first();
+      if (me && me.ai_key) {
+        const k = await decryptSecret(env, me.ai_key);
+        if (k) genv = { ...env, AI_API_KEY: k, AI_BASE_URL: me.ai_base || env.AI_BASE_URL, AI_MODEL: me.ai_model || env.AI_MODEL };
+      }
+      if (me && me.ib_key) {
+        const bk = await decryptSecret(env, me.ib_key);
+        if (bk) box = { key: bk, machine: me.ib_machine || '' };
+      }
+    } catch (e) {}
+  }
 
   let activeTools = [];
   if (agentMode) activeTools = searchEnabled ? [...AGENT_TOOLS, ...SEARCH_TOOLS] : AGENT_TOOLS;
@@ -2259,7 +2555,7 @@ async function runAgent(messages, env, ctx, emit, signal, model, searchEnabled, 
 
     let completion;
     try {
-      completion = await streamCompletion(agentMode ? withAgentRuntimeGuard(convo) : convo, env, callOpts);
+      completion = await streamCompletion(agentMode ? withAgentRuntimeGuard(convo) : convo, genv, callOpts);
     } catch (e) {
       // 上游若不接受图片输入，摘掉图片消息重试一次，并记住不要再发
       const hasImg = convo.some((m) => m && m._img);
@@ -2267,12 +2563,14 @@ async function runAgent(messages, env, ctx, emit, signal, model, searchEnabled, 
       if (hasImg) {
         visionOk = false;
         for (let i = convo.length - 1; i >= 0; i--) if (convo[i] && convo[i]._img) convo.splice(i, 1);
-        completion = await streamCompletion(agentMode ? withAgentRuntimeGuard(convo) : convo, env, callOpts);
+        completion = await streamCompletion(agentMode ? withAgentRuntimeGuard(convo) : convo, genv, callOpts);
       } else {
         throw e;
       }
     }
     const { content, toolCalls, finishReason } = completion;
+    // 记账：按字符估算（上游流式不返回 usage）。自带 key 的也记，只是不拦截。
+    if (uid) chargeUserTokens(env, uid, estimateTokens(content) + 200);
     console.log(`[agent] round=${round} finish=${finishReason} tools=${toolCalls.length} text=${String(content || '').slice(0, 80).replace(/\n/g, ' ')}`);
 
     if (!toolCalls.length) {
@@ -2325,7 +2623,7 @@ async function runAgent(messages, env, ctx, emit, signal, model, searchEnabled, 
           if (name === 'web_search') {
             result = await searchDuckDuckGo(args.query, env);
           } else if (agentMode) {
-            result = await executeInstaBoxTool(env, name, args, signal);
+            result = await executeInstaBoxTool(env, name, args, signal, box);
           } else {
             result = '未知工具';
           }
@@ -2391,7 +2689,7 @@ async function runAgent(messages, env, ctx, emit, signal, model, searchEnabled, 
     if (budgetExhausted) {
       try {
         convo.push({ role: 'system', content: '工具预算已用尽，禁止再调用任何工具。直接输出汇报：已完成什么（附路径/命令/界面证据）、卡在哪一步、用户下一步该怎么做。' });
-        await streamCompletion(agentMode ? withAgentRuntimeGuard(convo) : convo, env, {
+        await streamCompletion(agentMode ? withAgentRuntimeGuard(convo) : convo, genv, {
           tools: null,
           onDelta: (d) => { emit({ delta: d }); if (onText) onText(d); },
           onReasoning: (r) => { emit({ reasoning: r }); if (onReasoning) onReasoning(r); },
@@ -2563,12 +2861,13 @@ function shotWithImage(shot, prefix) {
 }
 
 /* ==================== InstaBox 对接 ==================== */
-async function executeInstaBoxTool(env, name, args, signal) {
-  const apiKey = env.INSTABOX_API_KEY;
+async function executeInstaBoxTool(env, name, args, signal, box) {
+  // box 存在就用用户自己的 key/机器，互不共享
+  const apiKey = (box && box.key) || env.INSTABOX_API_KEY;
   const headers = { 'Authorization': `Bearer ${apiKey}`, 'Content-Type': 'application/json' };
   const baseUrl = 'https://api.instabox.sh/v1';
 
-  let machineId = env.INSTABOX_MACHINE_ID;
+  let machineId = (box && box.machine) || env.INSTABOX_MACHINE_ID;
   if (!machineId) {
     try {
       const listRes = await fetch(`${baseUrl}/machines`, { headers, signal });
@@ -2588,7 +2887,8 @@ async function executeInstaBoxTool(env, name, args, signal) {
 
   // 续租：与「提问即续租」共用同一套逻辑（5 分钟节流）；机器在冷却期时给出可读提示
   try {
-    const lease = await ensureInstaboxLease(env, 'tool');
+    const leaseEnv = (box && box.key) ? { ...env, INSTABOX_API_KEY: box.key, INSTABOX_MACHINE_ID: box.machine || env.INSTABOX_MACHINE_ID } : env;
+    const lease = await ensureInstaboxLease(leaseEnv, 'tool');
     if (lease && lease.ok === false && /cooldown/i.test(String(lease.body || lease.reason || ''))) {
       throw new Error('InstaBox 机器刚被挂起，正在 10 分钟冷却期，暂时无法执行工具；稍后会自动恢复。');
     }
@@ -3380,7 +3680,8 @@ async function verifyAuth(request, env) {
   if (!timingSafeEqual(sig, await hmacSign(env.AUTH_SECRET || 'fallback-key', body))) return null;
   try {
     const payload = JSON.parse(atob(body));
-    if (!payload || typeof payload.exp !== 'number' || payload.exp < Date.now()) return null;
+    // 没有 uid 的是单账号时代的旧票，直接作废，强制重新登录（TTS 票走独立校验，不受影响）
+    if (!payload || typeof payload.exp !== 'number' || payload.exp < Date.now() || !payload.uid) return null;
     return payload;
   } catch (e) { return null; }
 }
@@ -3403,14 +3704,245 @@ async function handleLogin(request, env) {
   try { body = await request.json(); } catch (e) { return json({ error: 'Invalid JSON' }, 400, request, env); }
   const username = String((body && body.username) || '').trim();
   const password = String((body && body.password) || '');
-  const hmacKey = env.AUTH_SECRET || 'fallback-key';
-  const userOk = timingSafeEqual(await hmacSign(hmacKey, username), await hmacSign(hmacKey, env.LOGIN_USERNAME));
-  const passOk = timingSafeEqual(await hmacSign(hmacKey, password), await hmacSign(hmacKey, env.LOGIN_PASSWORD));
-  if (!userOk || !passOk) return json({ error: '用户名或密码错误' }, 401, request, env);
-  const token = await signToken({ username: env.LOGIN_USERNAME }, env);
-  return json({ token, username: env.LOGIN_USERNAME }, 200, request, env);
+  if (!username || !password) return json({ error: '请输入用户名和密码' }, 400, request, env);
+  await ensureUserSchema(env);
+
+  const u = await env.DB.prepare('SELECT * FROM users WHERE username = ?').bind(username).first();
+  if (!u || !(await verifyPassword(password, u.pass_hash))) {
+    return json({ error: '用户名或密码错误' }, 401, request, env);
+  }
+  if (u.status === 'pending') return json({ error: '账号还在等待管理员审核', code: 'pending' }, 403, request, env);
+  if (u.status === 'disabled') return json({ error: '账号已被停用', code: 'disabled' }, 403, request, env);
+
+  await env.DB.prepare('UPDATE users SET last_login = ? WHERE id = ?').bind(Date.now(), u.id).run();
+  const token = await signToken({ uid: u.id, username: u.username, role: u.role }, env);
+  return json({ token, username: u.username, role: u.role }, 200, request, env);
 }
-function handleMe(request, env, auth) { return json({ username: auth.username }, 200, request, env); }
+
+// 注册：一律进 pending，由管理员批准。同 IP 十分钟内最多 5 次，够挡脚本刷号。
+const registerHits = new Map();
+async function handleRegister(request, env) {
+  const ip = request.headers.get('CF-Connecting-IP') || 'unknown';
+  const now = Date.now();
+  const rec = registerHits.get(ip) || { t: now, n: 0 };
+  if (now - rec.t > 600000) { rec.t = now; rec.n = 0; }
+  if (rec.n >= 5) return json({ error: '提交太频繁，请十分钟后再试' }, 429, request, env);
+  rec.n += 1;
+  registerHits.set(ip, rec);
+
+  let body;
+  try { body = await request.json(); } catch (e) { return json({ error: 'Invalid JSON' }, 400, request, env); }
+  const username = String((body && body.username) || '').trim();
+  const password = String((body && body.password) || '');
+  if (!/^[A-Za-z0-9_-]{3,20}$/.test(username)) {
+    return json({ error: '用户名需 3-20 位，只能用字母、数字、下划线、短横线' }, 400, request, env);
+  }
+  if (password.length < 8) return json({ error: '密码至少 8 位' }, 400, request, env);
+
+  await ensureUserSchema(env);
+  const exist = await env.DB.prepare('SELECT id FROM users WHERE username = ?').bind(username).first();
+  if (exist) return json({ error: '这个用户名已经被占用了' }, 409, request, env);
+
+  // 注册策略由管理员在设置里选：closed=只认邀请码 / approval=自由注册待审批 / open=注册即用
+  const mode = await getSetting(env, 'reg_mode', 'approval');
+  let invite = null;
+  if (mode === 'closed') {
+    const code = String((body && body.invite) || '').trim().toUpperCase();
+    if (!code) return json({ error: '本站当前只接受邀请码注册', code: 'invite_required' }, 403, request, env);
+    const inv = await env.DB.prepare('SELECT * FROM invites WHERE code = ?').bind(code).first();
+    if (!inv || inv.used_by) return json({ error: '邀请码无效或已经被用掉了', code: 'invite_invalid' }, 403, request, env);
+    if (inv.expires_at && Number(inv.expires_at) < Date.now()) return json({ error: '这个邀请码已经过期', code: 'invite_invalid' }, 403, request, env);
+    invite = inv;
+  }
+  const status = (mode === 'open' || invite) ? 'active' : 'pending';
+  const quota = status === 'active' ? Number(env.DEFAULT_USER_QUOTA || DEFAULT_USER_QUOTA) : 0;
+  const uid = 'u_' + randHex(8);
+  await env.DB.prepare('INSERT INTO users (id, username, pass_hash, role, status, quota_tokens, created_at) VALUES (?,?,?,?,?,?,?)')
+    .bind(uid, username, await hashPassword(password), 'user', status, quota, Date.now()).run();
+  if (invite) {
+    await env.DB.prepare('UPDATE invites SET used_by = ?, used_at = ? WHERE code = ? AND used_by IS NULL')
+      .bind(uid, Date.now(), invite.code).run();
+  }
+  return json({ ok: true, status }, 200, request, env);
+}
+
+async function handleMe(request, env, auth) {
+  await ensureUserSchema(env);
+  const u = await currentUser(env, auth);
+  if (!u) return json({ error: 'Unauthorized' }, 401, request, env);
+  const mk = monthKey();
+  const sameMonth = u.month_key === mk;
+  const aiKey = await userOwnAiKey(env, u);
+  const ibKey = u.ib_key ? await decryptSecret(env, u.ib_key) : '';
+  return json({
+    username: u.username, role: u.role, status: u.status,
+    quota: Number(u.quota_tokens || 0),
+    quota_requests: Number(u.quota_requests || 0),
+    used: sameMonth ? Number(u.month_tokens || 0) : 0,
+    requests: sameMonth ? Number(u.month_requests || 0) : 0,
+    month: mk,
+    byok: !!aiKey,
+    ai: { has: !!aiKey, tail: tailOf(aiKey), base: u.ai_base || '', model: u.ai_model || '' },
+    ib: { has: !!ibKey, tail: tailOf(ibKey), machine: u.ib_machine || '' },
+  }, 200, request, env);
+}
+
+// 用户自助填写自己的密钥：填了就用他的，不占平台额度；清空就回到平台额度
+async function handleUpdateKeys(request, env, auth) {
+  await ensureUserSchema(env);
+  let body;
+  try { body = await request.json(); } catch (e) { return json({ error: 'Invalid JSON' }, 400, request, env); }
+
+  const sets = [];
+  const vals = [];
+  if (body.clear_ai === true) { sets.push("ai_key = ''"); }
+  else if (typeof body.ai_key === 'string' && body.ai_key.trim()) {
+    sets.push('ai_key = ?'); vals.push(await encryptSecret(env, body.ai_key));
+  }
+  if (typeof body.ai_base === 'string') { sets.push('ai_base = ?'); vals.push(body.ai_base.trim()); }
+  if (typeof body.ai_model === 'string') { sets.push('ai_model = ?'); vals.push(body.ai_model.trim()); }
+
+  if (body.clear_ib === true) { sets.push("ib_key = ''", "ib_machine = ''"); }
+  else {
+    if (typeof body.ib_key === 'string' && body.ib_key.trim()) { sets.push('ib_key = ?'); vals.push(await encryptSecret(env, body.ib_key)); }
+    if (typeof body.ib_machine === 'string') { sets.push('ib_machine = ?'); vals.push(body.ib_machine.trim()); }
+  }
+  if (!sets.length) return json({ error: '没有要保存的内容' }, 400, request, env);
+  vals.push(auth.uid);
+  await env.DB.prepare(`UPDATE users SET ${sets.join(', ')} WHERE id = ?`).bind(...vals).run();
+  return json({ ok: true }, 200, request, env);
+}
+
+/* ---- 管理员 ---- */
+async function requireAdmin(request, env, handler) {
+  return withAuth(request, env, async (req, e, a) => {
+    await ensureUserSchema(e);
+    const u = await e.DB.prepare('SELECT role, status FROM users WHERE id = ?').bind(a.uid).first();
+    if (!u || u.role !== 'admin' || u.status !== 'active') return json({ error: '需要管理员权限' }, 403, req, e);
+    return handler(req, e, a);
+  });
+}
+
+async function handleAdminUsers(request, env, auth) {
+  const { results } = await env.DB.prepare(
+    `SELECT id, username, role, status, quota_tokens, quota_requests, created_at, last_login,
+            month_key, month_tokens, month_requests, ai_key, ib_key, ib_machine
+       FROM users ORDER BY
+         CASE status WHEN 'pending' THEN 0 WHEN 'active' THEN 1 ELSE 2 END,
+         created_at DESC LIMIT 200`
+  ).all();
+  const mk = monthKey();
+  const users = (results || []).map((u) => ({
+    id: u.id, username: u.username, role: u.role, status: u.status,
+    quota: Number(u.quota_tokens || 0),
+    quota_requests: Number(u.quota_requests || 0),
+    used: u.month_key === mk ? Number(u.month_tokens || 0) : 0,
+    requests: u.month_key === mk ? Number(u.month_requests || 0) : 0,
+    created_at: u.created_at || 0, last_login: u.last_login || 0,
+    byok: !!u.ai_key, own_box: !!u.ib_key,
+  }));
+  return json({ users, month: mk, me: auth.uid }, 200, request, env);
+}
+
+async function handleAdminUserUpdate(request, env, auth) {
+  let body;
+  try { body = await request.json(); } catch (e) { return json({ error: 'Invalid JSON' }, 400, request, env); }
+  const id = String((body && body.id) || '');
+  if (!id) return json({ error: '缺少 id' }, 400, request, env);
+  const target = await env.DB.prepare('SELECT id, role FROM users WHERE id = ?').bind(id).first();
+  if (!target) return json({ error: '用户不存在' }, 404, request, env);
+
+  const sets = [];
+  const vals = [];
+  if (body.status != null) {
+    const st = String(body.status);
+    if (!['pending', 'active', 'disabled'].includes(st)) return json({ error: 'status 只能是 pending/active/disabled' }, 400, request, env);
+    if (id === auth.uid && st !== 'active') return json({ error: '不能停用自己' }, 400, request, env);
+    sets.push('status = ?'); vals.push(st);
+  }
+  if (body.role != null) {
+    const role = String(body.role);
+    if (!['admin', 'user'].includes(role)) return json({ error: 'role 只能是 admin/user' }, 400, request, env);
+    if (id === auth.uid && role !== 'admin') return json({ error: '不能降级自己' }, 400, request, env);
+    sets.push('role = ?'); vals.push(role);
+  }
+  if (body.quota_tokens != null) {
+    const q = Number(body.quota_tokens);
+    if (!Number.isFinite(q) || q < -1) return json({ error: 'quota_tokens 必须是 ≥-1 的数字（-1 = 不限）' }, 400, request, env);
+    sets.push('quota_tokens = ?'); vals.push(Math.round(q));
+  }
+  if (body.quota_requests != null) {
+    const q = Number(body.quota_requests);
+    if (!Number.isFinite(q) || q < 0) return json({ error: 'quota_requests 必须是 ≥0 的数字（0 = 不限）' }, 400, request, env);
+    sets.push('quota_requests = ?'); vals.push(Math.round(q));
+  }
+  if (body.reset_usage === true) { sets.push('month_tokens = 0', 'month_requests = 0'); }
+  if (!sets.length) return json({ error: '没有要改的字段' }, 400, request, env);
+
+  vals.push(id);
+  await env.DB.prepare(`UPDATE users SET ${sets.join(', ')} WHERE id = ?`).bind(...vals).run();
+  return json({ ok: true }, 200, request, env);
+}
+
+/* ---- 站点设置与邀请码 ---- */
+// 前端登录页要据此决定显不显示"注册"按钮和邀请码输入框，所以是公开接口
+async function handleSiteInfo(request, env) {
+  const mode = await getSetting(env, 'reg_mode', 'approval');
+  return json({ reg_mode: mode }, 200, request, env);
+}
+
+async function handleAdminSettings(request, env) {
+  const mode = await getSetting(env, 'reg_mode', 'approval');
+  const defaultQuota = Number(await getSetting(env, 'default_quota', '0')) || 0;
+  const pending = Number((await env.DB.prepare("SELECT COUNT(*) AS n FROM users WHERE status = 'pending'").first() || {}).n || 0);
+  return json({ reg_mode: mode, default_quota: defaultQuota, modes: REG_MODES, pending }, 200, request, env);
+}
+
+async function handleAdminSettingsUpdate(request, env) {
+  let body;
+  try { body = await request.json(); } catch (e) { return json({ error: 'Invalid JSON' }, 400, request, env); }
+  if (body.reg_mode != null) {
+    const mode = String(body.reg_mode);
+    if (!REG_MODES.includes(mode)) return json({ error: 'reg_mode 只能是 closed / approval / open' }, 400, request, env);
+    await setSetting(env, 'reg_mode', mode);
+  }
+  if (body.default_quota != null) {
+    const q = Number(body.default_quota);
+    if (!Number.isFinite(q) || q < 0) return json({ error: 'default_quota 必须是 ≥0 的数字' }, 400, request, env);
+    await setSetting(env, 'default_quota', String(Math.round(q)));
+  }
+  return json({ ok: true }, 200, request, env);
+}
+
+async function handleAdminInvites(request, env) {
+  const { results } = await env.DB.prepare('SELECT code, created_by, created_at, used_by, used_at, expires_at, note FROM invites ORDER BY created_at DESC LIMIT 200').all();
+  return json({ invites: results || [] }, 200, request, env);
+}
+
+async function handleAdminInviteCreate(request, env, auth) {
+  let body = {};
+  try { body = await request.json(); } catch (e) {}
+  const count = Math.max(1, Math.min(20, Number(body.count) || 1));
+  const days = Math.max(0, Math.min(365, Number(body.days) || 0));
+  const note = String(body.note || '').slice(0, 60);
+  const now = Date.now();
+  const expiresAt = days > 0 ? now + days * 86400000 : null;
+  const codes = [];
+  for (let i = 0; i < count; i++) {
+    const code = 'Y' + randHex(4).toUpperCase();
+    await env.DB.prepare('INSERT INTO invites (code, created_by, created_at, expires_at, note) VALUES (?,?,?,?,?)')
+      .bind(code, auth.uid, now, expiresAt, note).run();
+    codes.push(code);
+  }
+  return json({ codes }, 200, request, env);
+}
+
+async function handleAdminInviteDelete(request, env) {
+  const code = String(new URL(request.url).pathname.split('/').pop() || '').toUpperCase();
+  if (!code) return json({ error: '缺少邀请码' }, 400, request, env);
+  await env.DB.prepare('DELETE FROM invites WHERE code = ? AND used_by IS NULL').bind(code).run();
+  return json({ ok: true }, 200, request, env);
+}
 
 // 调试用：用固定口令直接拉起一次 Agent 运行（不需要登录密码），用于验证续跑等机制。
 async function handleDiagAgent(request, env) {
@@ -3590,30 +4122,36 @@ function handleModels(request, env) {
   const list = String(env.AVAILABLE_MODELS || env.AI_MODEL || '').split(',').map((s) => s.trim()).filter(Boolean);
   return json({ models: list, default: env.AI_MODEL || list[0] || '' }, 200, request, env);
 }
-async function handleGetSessions(request, env) {
-  const { results } = await env.DB.prepare('SELECT id, title, created_at, updated_at FROM sessions ORDER BY updated_at DESC LIMIT 100').all();
+async function handleGetSessions(request, env, auth) {
+  await ensureUserSchema(env);
+  const { results } = await env.DB.prepare('SELECT id, title, created_at, updated_at FROM sessions WHERE user_id = ? ORDER BY updated_at DESC LIMIT 100').bind(auth.uid).all();
   return json({ sessions: results || [] }, 200, request, env);
 }
-async function handleCreateSession(request, env) {
+async function handleCreateSession(request, env, auth) {
+  await ensureUserSchema(env);
   const id = 's_' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
   const now = Date.now();
-  await env.DB.prepare('INSERT INTO sessions (id, title, created_at, updated_at) VALUES (?, ?, ?, ?)').bind(id, '新对话', now, now).run();
+  await env.DB.prepare('INSERT INTO sessions (id, title, created_at, updated_at, user_id) VALUES (?, ?, ?, ?, ?)').bind(id, '新对话', now, now, auth.uid).run();
   return json({ id, title: '新对话', created_at: now, updated_at: now }, 200, request, env);
 }
-async function handleDeleteSession(request, env) {
+async function handleDeleteSession(request, env, auth) {
+  await ensureUserSchema(env);
   const url = new URL(request.url);
   const id = url.pathname.split('/').pop();
   if (!id) return json({ error: '缺少 ID' }, 400, request, env);
+  if (!(await assertSessionOwner(env, id, auth.uid))) return json({ error: '无权操作这个会话' }, 403, request, env);
   await env.DB.batch([
     env.DB.prepare('DELETE FROM messages WHERE session_id = ?').bind(id),
-    env.DB.prepare('DELETE FROM sessions WHERE id = ?').bind(id)
+    env.DB.prepare('DELETE FROM sessions WHERE id = ? AND user_id = ?').bind(id, auth.uid)
   ]);
   return json({ ok: true }, 200, request, env);
 }
-async function handleGetMessages(request, env) {
+async function handleGetMessages(request, env, auth) {
+  await ensureUserSchema(env);
   const url = new URL(request.url);
   const sessionId = url.searchParams.get('session_id');
   if (!sessionId) return json({ error: '缺少 session_id' }, 400, request, env);
+  if (!(await assertSessionOwner(env, sessionId, auth.uid))) return json({ error: '无权查看这个会话' }, 403, request, env);
 
   await ensureAgentModeColumn(env);
   // 取“最近 200 条”再按时间正序：原来的 ASC + LIMIT 200 是取最早的 200 条，
@@ -3676,10 +4214,12 @@ async function messageDigest(row) {
 //  - 不带游标：回最近 300 条（全量，客户端重建或增量合并）
 //  - after_id + after_digest：校验通过只回新消息，校验不过回全量
 //  - before_id：往前翻一页更早的消息（「加载更早」用）
-async function handleSyncMessages(request, env) {
+async function handleSyncMessages(request, env, auth) {
+  await ensureUserSchema(env);
   const u = new URL(request.url);
   const sid = String(u.searchParams.get('session_id') || '');
   if (!sid) return json({ error: '缺少 session_id' }, 400, request, env);
+  if (!(await assertSessionOwner(env, sid, auth && auth.uid))) return json({ error: '无权查看这个会话' }, 403, request, env);
   const afterId = Number(u.searchParams.get('after_id') || 0) || 0;
   const afterDigest = String(u.searchParams.get('after_digest') || '');
   const beforeId = Number(u.searchParams.get('before_id') || 0) || 0;
