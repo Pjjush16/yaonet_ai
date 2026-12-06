@@ -2687,6 +2687,7 @@ function clearTypingCursor(root) {
 function stepStateOf(b) {
   const noun = ({ shell: '代码', web_search: '搜索', fetch_page: '网页', read_file: '文件', write_file: '文件', wait: '等待' })[b.name] || b.name;
   if (b.status === 'running') return '正在执行' + noun;
+  if (b.status === 'stopped') return '已停止';
   if (b.status === 'error') return '执行' + noun + '失败';
   if (b.status === 'skipped') return '未执行' + noun;
   return '已执行' + noun;
@@ -4275,7 +4276,13 @@ async function resumeAgentRunInner(sessionId) {
       else last.text += o.delta;
       schedulePaint(false);
     }
-    if (o.error && o.error !== 'client_offline') resumeError = o.error;
+    if (o.error && o.error !== 'client_offline') {
+      if (o.error === '请求已取消') {
+        msg.blocks.forEach((b) => { if (b && b.type === 'tool' && b.status === 'running') b.status = 'stopped'; });
+        if (!/（已停止）/.test(msg.content || '')) msg.content = (msg.content || '') + '\n\n（已停止）';
+        schedulePaint(false);
+      } else resumeError = o.error;
+    }
     if (o.done) { resumeDone = true; if (sealPendingTools(msg.blocks)) schedulePaint(false); }
   }
 
@@ -4330,7 +4337,11 @@ async function resumeAgentRunInner(sessionId) {
     }
   } catch (e) {
     if (e.name === 'AbortError') {
-      if (ctrl.signal.aborted) msg.content = (msg.content || '') + '\n\n（已停止）';
+      if (ctrl.signal.aborted) {
+        // 点停止：已经跑出来的东西全部留在原地，只把“还在跑”的那一步改成“已停止”
+        msg.blocks.forEach((b) => { if (b && b.type === 'tool' && b.status === 'running') b.status = 'stopped'; });
+        if (!/（已停止）/.test(msg.content || '')) msg.content = (msg.content || '') + '\n\n（已停止）';
+      }
     } else if (!resumeError) {
       resumeError = (e && e.message) || '连接中断';
       retry = true;
@@ -4359,6 +4370,16 @@ async function resumeAgentRunInner(sessionId) {
         // 再查一次；只有真丢了才重建，正常情况是零成本。
         setTimeout(() => { if (sessionId === currentSessionId) ensureResumeVisible(sessionId, aiIdx, msg); }, 1500);
       });
+    }
+    if (ctrl.signal.aborted) {
+      // 停止后服务端会把已产出的内容落库：把 run.message_id 认领到这条气泡上，
+      // 否则下次进会话会多出一条同内容的回复。
+      setTimeout(() => {
+        if (sessionId !== currentSessionId) return;
+        adoptRunMessage(sessionId, msg).then(() => {
+          cacheCurrentMessages(sessionId, currentMessages.slice()).catch(() => {});
+        }).catch(() => {});
+      }, 1500);
     }
     if (retry && sessionId === currentSessionId) {
       setTimeout(() => { if (!streaming) resumeAgentRun(sessionId).catch(() => {}); }, 1000);
@@ -4555,7 +4576,7 @@ function showStepsDetail(steps, think, opts) {
     const isShell = b.name === 'shell';
     const argText = isShell ? String(args.command || args.cmd || '') : JSON.stringify(args, null, 2);
     const st = b.status || 'done';
-    const chip = st === 'error' ? '执行失败' : (st === 'running' ? '正在执行' : (st === 'skipped' ? '未执行' : '已执行'));
+    const chip = st === 'error' ? '执行失败' : (st === 'running' ? '正在执行' : (st === 'skipped' ? '未执行' : (st === 'stopped' ? '已停止' : '已执行')));
     let html = `<div class="step-page-head">
         <span class="tool-badge">${esc(b.name || 'tool')}</span>
         <span class="step-chip ${st}">${chip}</span>
@@ -4648,7 +4669,7 @@ function showStepsDetail(steps, think, opts) {
     const st = b.status || 'done';
     const chip = drawerBody.querySelector('.step-page-head .step-chip');
     if (chip) {
-      const label = st === 'error' ? '执行失败' : (st === 'running' ? '正在执行' : (st === 'skipped' ? '未执行' : '已执行'));
+      const label = st === 'error' ? '执行失败' : (st === 'running' ? '正在执行' : (st === 'skipped' ? '未执行' : (st === 'stopped' ? '已停止' : '已执行')));
       if (chip.textContent !== label) chip.textContent = label;
       if (chip.className !== 'step-chip ' + st) chip.className = 'step-chip ' + st;
     }

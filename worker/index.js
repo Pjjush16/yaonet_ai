@@ -683,6 +683,15 @@ export class AgentWorkflow extends WorkflowEntrypoint {
         if (!(await beat())) throw new Error('run_taken_over');
         if (await checkCanceled()) {
           await emit({ error: '请求已取消' });
+          // 停止 ≠ 丢弃：已经写出来的正文、思考、每一步的参数与结果原样存下来，
+          // 前端只需要补一行「已停止」。以前这里直接 return，内容只活在前端内存里，一刷新就没了。
+          try {
+            const body = acc || (timeline.some((x) => x && x.type === 'tool') ? '' : '（已停止）');
+            if (body.trim() || rAcc.trim() || tCalls.length) {
+              await insertAssistantMessage(env, sessionId, body, rAcc || '',
+                JSON.stringify({ v: 2, tools: tCalls, timeline }), agentMode, runId);
+            }
+          } catch (e) { console.log('[cancel] save failed:', (e && e.message) || e); }
           await emit({ done: true });
           await finishRun(env, runId, 'canceled');
           return { ok: false, canceled: true };
@@ -1074,6 +1083,22 @@ export default {
             WHERE session_id = ? AND status IN ('queued', 'waiting', 'running')`).bind(Date.now(), sid).run();
           canceledRuns = Number((r.meta && (r.meta.changes || r.meta.changed_rows)) || 0);
         } catch (e) {}
+        // 兜底落库：Workflow 可能已经不在了（被回收、卡在长工具里），内容只留在 state 里。
+        // 这里按 run 存一次，和 Workflow 自己收尾的那次互为覆盖（同 run 幂等）。
+        try {
+          const rows = await env.DB.prepare(`SELECT id, session_id, state, message_id FROM agent_runs
+            WHERE session_id = ? AND status = 'canceled' ORDER BY updated_at DESC LIMIT 3`).bind(sid).all();
+          for (const r of (rows && rows.results) || []) {
+            if (r.message_id) continue;
+            let st = {};
+            try { st = JSON.parse(r.state || '{}'); } catch (e) { st = {}; }
+            const a = String(st.acc || ''); const ra = String(st.rAcc || '');
+            const tl = Array.isArray(st.timeline) ? st.timeline : [];
+            if (!a.trim() && !ra.trim() && !tl.length) continue;
+            await insertAssistantMessage(env, r.session_id, a, ra,
+              JSON.stringify({ v: 2, tools: Array.isArray(st.tCalls) ? st.tCalls : [], timeline: tl }), !!st.agentMode, r.id);
+          }
+        } catch (e) { console.log('[cancel] state save failed:', (e && e.message) || e); }
         const ctl = activeRuns.get(sid);
         if (!ctl) return json({ ok: true, reason: 'not_running', canceled_runs: canceledRuns });
         ctl.abort();
@@ -1087,7 +1112,7 @@ export default {
     if (path === '/api/agent/shot' && request.method === 'GET') return withAuth(request, env, handleAgentShot);
     if (path === '/api/agent/run' && request.method === 'GET') return withAuth(request, env, handleAgentRunInfo);
     if (path === '/api/version' && request.method === 'GET') {
-      return json({ build: '2026-12-06-1493' });
+      return json({ build: '2026-12-06-1494' });
     }
     if (path === '/api/models' && request.method === 'GET') return handleModels(request, env);
     if (path === '/api/diag/tools' && request.method === 'GET') return handleDiagTools(request, env);
