@@ -4,7 +4,7 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
 <title>YAONET</title>
-<meta name="yaonet-build" content="2026-12-06-1255">
+<meta name="yaonet-build" content="2026-12-06-1310">
 <link rel="icon" href="/favicon.ico" sizes="any">
 <link rel="apple-touch-icon" href="/apple-touch-icon.png">
 <link href="https://fonts.googleapis.com/css2?family=Manrope:wght@400;500;600;700;800&display=swap" rel="stylesheet">
@@ -2711,7 +2711,7 @@ async function runStream(aiIdx, searchEnabled, agentMode) {
       el.className = 'step-line think-line enter';
       el.innerHTML = `<span class="sl-text">正在思考…</span><span class="sl-arrow">›</span>`;
       el.addEventListener('animationend', (e) => { if (e.target === el) el.classList.remove('enter'); });
-      el.onclick = () => showThinkDetail(String((currentReasoningBlock && currentReasoningBlock.text) || pendingThink || ''));
+      el.onclick = () => showThinkDetail('', () => (currentReasoningBlock && currentReasoningBlock.text) || pendingThink || '');
       actionsEl.before(el);
       thinkLine = el;
     }
@@ -2829,8 +2829,9 @@ async function runStream(aiIdx, searchEnabled, agentMode) {
   let shownLen = 0;            // 打字机已吐出的字符数（acc 已是收到全文，渲染 acc.slice(0, shownLen)）
   let typerRaf = 0;
   let typerLast = 0;
-  const TYPE_BASE = 100;       // 字/秒：远高于阅读速度（中文阅读约 5–8 字/秒）
-  const TYPE_MAX = 420;        // 积压很多时追上去的上限
+  const TYPE_LAG = 0.75;       // 目标缓冲：屏幕上永远“欠”服务端约 0.75 秒的字
+  const TYPE_MIN = 60;         // 缓冲快见底时的最低速度（仍远高于阅读速度 5–8 字/秒）
+  const TYPE_MAX = 900;        // 缓冲堆很深时的上限
   const TYPE_FRAME = 45;       // 渲染节流（ms）：约 22fps，够顺滑又不至于每帧重建整段 DOM
   let currentReasoningBlock = null;
   let paintScheduled = 0;   // 上一次真正重绘的时间戳（节流用）
@@ -2860,8 +2861,8 @@ async function runStream(aiIdx, searchEnabled, agentMode) {
     const dt = typerLast ? Math.min(120, t - typerLast) / 1000 : 0.016;
     const backlog = acc.length - shownLen;
     if (backlog <= 0) { typerLast = 0; return; }
-    // 速度随积压抬升：只有几字时是基础速度，攒了一大段就自动追上来
-    const speed = Math.min(TYPE_MAX, TYPE_BASE + backlog * 1.2);
+    // 速度 = 缓冲深度 / 目标延迟：存货多就快，快见底就慢，不用手调常数
+    const speed = Math.max(TYPE_MIN, Math.min(TYPE_MAX, backlog / TYPE_LAG));
     const step = Math.max(1, Math.round(speed * Math.max(dt, TYPE_FRAME / 1000)));
     shownLen = Math.min(acc.length, shownLen + step);
     if (t - (paintScheduled || 0) >= TYPE_FRAME) {
@@ -2892,7 +2893,8 @@ async function runStream(aiIdx, searchEnabled, agentMode) {
           resolve();
           return;
         }
-        const speed = Math.min(900, 260 + backlog * 1.5);
+        // 收尾时把目标延迟压到 0.35 秒，同样是“按存货决定速度”，只是允许跑得更快
+        const speed = Math.max(200, Math.min(1600, backlog / 0.35));
         shownLen = Math.min(acc.length, shownLen + Math.max(1, Math.round(speed * Math.max(dt, TYPE_FRAME / 1000))));
         paintStream();
         requestAnimationFrame(tick);
@@ -2979,7 +2981,7 @@ async function runStream(aiIdx, searchEnabled, agentMode) {
                 if (thinkEl) {
                   const t = thinkEl.querySelector('.sl-text');
                   if (t.textContent !== '正在思考…') t.textContent = '正在思考…';
-                  thinkEl.onclick = () => showThinkDetail(String((currentReasoningBlock && currentReasoningBlock.text) || ''));
+                  thinkEl.onclick = () => showThinkDetail('', () => (currentReasoningBlock && currentReasoningBlock.text) || '');
                 }
                 scheduleLiveDrawerRefresh();   // 思考还在写，列表里的摘要也得跟着动
                 safeScrollToBottom();
@@ -3552,7 +3554,13 @@ function showStepsDetail(steps, think, opts) {
     const ent = getEntries()[eIdx];
     const txt = ent && ent.k === 'think' ? String(ent.text || '') : '';
     setDrawerBack(backToList, () => renderList('back'));
-    drawerSwap(() => { drawerBody.innerHTML = `<div class="think-detail-body">${esc(txt)}</div>`; }, 'fwd');
+    drawerSwap(() => {
+      drawerBody.innerHTML = `<div class="think-detail-body"></div>`;
+      const tb = drawerBody.querySelector('.think-detail-body');
+      const typer = makeTextTyper((t) => { tb.textContent = t; });
+      tb._typer = typer;
+      typer.set(txt);
+    }, 'fwd');
   };
 
   const bindRows = () => {
@@ -3735,7 +3743,9 @@ function showStepsDetail(steps, think, opts) {
       const body = drawerBody.querySelector('.think-detail-body');
       const ent = getEntries()[view.e];
       const txt = ent && ent.k === 'think' ? String(ent.text || '') : getThink();
-      if (body && body.textContent !== txt) body.textContent = txt;
+      if (!body) return;
+      if (body._typer) body._typer.set(txt);   // 还在写：一段一段补，别整段替换
+      else if (body.textContent !== txt) body.textContent = txt;
     } else {
       renderList(null, true);
     }
@@ -3805,11 +3815,48 @@ function setDrawerBack(on, fn) {
   drawerBackFn = on && fn ? fn : null;
 }
 
-function showThinkDetail(think) {
+// 详情页里的纯文本打字机：速度同样由“还欠多少字”决定，不复用聊天框那份状态
+function makeTextTyper(apply) {
+  let full = '', shown = 0, raf = 0, last = 0;
+  const loop = (t) => {
+    raf = 0;
+    const dt = last ? Math.min(120, t - last) / 1000 : 0.016;
+    last = t;
+    const backlog = full.length - shown;
+    if (backlog <= 0) { last = 0; return; }
+    const speed = Math.max(60, Math.min(1200, backlog / 0.45));
+    shown = Math.min(full.length, shown + Math.max(1, Math.round(speed * Math.max(dt, 0.045))));
+    apply(full.slice(0, shown));
+    if (shown < full.length) raf = requestAnimationFrame(loop);
+    else last = 0;
+  };
+  return {
+    set(text) {
+      const next = String(text == null ? '' : text);
+      if (next === full) return;
+      if (next.length < shown) shown = next.length;   // 文本被改写/清空时别越界
+      full = next;
+      if (!raf) { last = 0; raf = requestAnimationFrame(loop); }
+    },
+    flush() { if (raf) { cancelAnimationFrame(raf); raf = 0; } shown = full.length; apply(full); },
+    stop() { if (raf) { cancelAnimationFrame(raf); raf = 0; } },
+  };
+}
+
+function showThinkDetail(think, liveSrc) {
   closeLiveDrawer();
   setDrawerBack(false);
   drawerTitle.innerHTML = '思考过程';
-  drawerBody.innerHTML = `<div class="think-fold open"><div class="think-fold-head"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg><span>思考</span></div><div class="think-fold-body">${esc(think || '')}</div></div>`;
+  drawerBody.innerHTML = `<div class="think-fold open"><div class="think-fold-head"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg><span>思考</span></div><div class="think-fold-body"></div></div>`;
+  const body = drawerBody.querySelector('.think-fold-body');
+  const typer = makeTextTyper((txt) => { body.textContent = txt; });
+  typer.set(typeof liveSrc === 'function' ? String(liveSrc() || '') : String(think || ''));
+  if (typeof liveSrc === 'function') {
+    // 还在流式：抽屉跟着一起长，同样走缓冲打字机，而不是“打开那一刻的快照”
+    liveDrawer = { refresh: () => typer.set(String(liveSrc() || '')), stop: () => typer.stop() };
+  } else {
+    typer.flush();
+  }
   openDrawerUi();
 }
 
