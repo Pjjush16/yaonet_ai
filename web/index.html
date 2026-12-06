@@ -4,7 +4,7 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover, interactive-widget=resizes-content">
 <title>YAONET</title>
-<meta name="yaonet-build" content="2026-12-06-1385">
+<meta name="yaonet-build" content="2026-12-06-1390">
 <link rel="icon" href="/favicon.ico" sizes="any">
 <link rel="apple-touch-icon" href="/apple-touch-icon.png">
 <link href="https://fonts.googleapis.com/css2?family=Manrope:wght@400;500;600;700;800&display=swap" rel="stylesheet">
@@ -617,6 +617,12 @@
     .chip { padding: 0 9px; font-size: 11.5px; }
     .composer-actions { gap: 6px; }
   }
+
+/* 面板骨架屏 + 高度过渡 */
+#panelBody{will-change:height}
+.panel-sk{background:linear-gradient(100deg,var(--border) 30%,color-mix(in srgb,var(--text) 7%,var(--border)) 50%,var(--border) 70%);background-size:300% 100%;animation:panelSk 1.3s ease-in-out infinite;border-radius:8px}
+@keyframes panelSk{0%{background-position:100% 0}100%{background-position:0 0}}
+@media (prefers-reduced-motion: reduce){.panel-sk{animation:none}}
 </style>
 </head>
 <body>
@@ -1531,8 +1537,75 @@ $('logoutBtn').onclick = logout;
 /* ==================== 账户 / 管理面板 ==================== */
 const panelOverlay = $('panelOverlay'), panelBody = $('panelBody');
 let isAdmin = false;
-function closePanel() { panelOverlay.hidden = true; }
+const PANEL_EASE = 'cubic-bezier(.22,1,.36,1)';
+let panelClosing = 0;
+
+function panelMaxH() {
+  const h = panelOverlay.clientHeight || window.innerHeight || 0;
+  return h * 0.88;
+}
+// 换内容并把高度从旧值平滑过渡到新值（Web Animations，结束即回到 auto，不怕内容再变）
+function setPanelContent(html, opts) {
+  const from = opts && opts.from != null ? opts.from : panelBody.offsetHeight;
+  panelBody.getAnimations().forEach((a) => a.cancel());
+  panelBody.innerHTML = html;
+  const next = Math.min(panelBody.scrollHeight, panelMaxH());
+  if (Math.abs(next - from) > 1) {
+    panelBody.animate(
+      [{ height: from + 'px' }, { height: next + 'px' }],
+      { duration: from === 0 ? 320 : 280, easing: PANEL_EASE }
+    );
+  }
+  const pc = $('panelClose');
+  if (pc) pc.onclick = closePanel;
+}
+function openPanelShell() {
+  const fresh = panelOverlay.hidden;
+  if (fresh) {
+    panelOverlay.hidden = false;
+    panelOverlay.style.opacity = '';
+    panelOverlay.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 180, easing: 'ease-out' });
+  }
+  return fresh;
+}
+function closePanel() {
+  if (panelOverlay.hidden) return;
+  panelClosing++;
+  const h = panelBody.offsetHeight;
+  panelBody.getAnimations().forEach((a) => a.cancel());
+  panelBody.animate([{ height: h + 'px' }, { height: '0px' }], { duration: 220, easing: 'cubic-bezier(.4,0,1,1)' });
+  panelOverlay.animate([{ opacity: 1 }, { opacity: 0 }], { duration: 200, easing: 'ease-in' }).onfinish = () => {
+    panelOverlay.hidden = true;
+    panelBody.style.height = '';
+    panelOverlay.style.opacity = '';
+  };
+}
 panelOverlay.addEventListener('click', (e) => { if (e.target === panelOverlay) closePanel(); });
+
+function skLine(w, h, mb, r) {
+  return `<div class="panel-sk" style="width:${w};height:${h}px;margin-bottom:${mb || 0}px;${r ? 'border-radius:' + r + ';' : ''}"></div>`;
+}
+function skeletonAccount() {
+  const head = '<div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:14px"><div style="font-size:17px;font-weight:700">账户</div><button id="panelClose" style="' + panelBtn + '">关闭</button></div>';
+  return head
+    + skLine('88px', 13, 8)
+    + skLine('150px', 11, 14)
+    + skLine('100%', 6, 20, '999px')
+    + skLine('92px', 13, 10)
+    + skLine('100%', 36, 8, '9px') + skLine('100%', 36, 8, '9px') + skLine('100%', 36, 10, '9px')
+    + skLine('66px', 34, 18, '9px')
+    + skLine('108px', 13, 10)
+    + skLine('100%', 36, 8, '9px') + skLine('100%', 36, 10, '9px')
+    + skLine('66px', 34, 0, '9px');
+}
+function skeletonAdmin() {
+  const head = '<div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:14px"><div style="font-size:17px;font-weight:700">管理员设置</div><button id="panelClose" style="' + panelBtn + '">关闭</button></div>';
+  return head
+    + skLine('68px', 13, 10)
+    + skLine('100%', 54, 8, '11px') + skLine('100%', 54, 8, '11px') + skLine('100%', 54, 16, '11px')
+    + skLine('112px', 13, 10) + skLine('100%', 44, 8, '10px')
+    + skLine('112px', 13, 10) + skLine('100%', 50, 8, '10px') + skLine('100%', 50, 0, '10px');
+}
 function fmtNum(n) {
   n = Number(n) || 0;
   if (n >= 1e6) return (n / 1e6).toFixed(2) + 'M';
@@ -1543,10 +1616,11 @@ const panelInput = 'width:100%;padding:9px 10px;border:1px solid var(--border);b
 const panelBtn = 'padding:8px 12px;border-radius:9px;border:1px solid var(--border);background:var(--surface);color:var(--text);font-size:13px;cursor:pointer';
 const panelBtnMain = 'padding:9px 14px;border-radius:9px;border:none;background:var(--accent);color:var(--bg);font-size:13px;font-weight:600;cursor:pointer';
 
-async function openAccountPanel() {
-  panelOverlay.hidden = false;
+async function openAccountPanel(opts) {
+  const silent = !!(opts && opts.silent);
+  const fresh = openPanelShell();
   try { closeSidebar(); } catch (e) {}
-  panelBody.innerHTML = '<div style="color:var(--muted);font-size:13px;padding:20px 0;text-align:center">加载中…</div>';
+  if (!silent) setPanelContent(skeletonAccount(), { from: fresh ? 0 : undefined });
   let me = {};
   try {
     const r = await api('/api/me');
@@ -1557,7 +1631,7 @@ async function openAccountPanel() {
   const used = Number(me.used || 0);
   const pct = quota > 0 ? Math.min(100, Math.round((used / quota) * 100)) : 0;
   const quotaText = quota < 0 ? '不限' : (quota === 0 ? '未分配' : `${fmtNum(used)} / ${fmtNum(quota)} token`);
-  panelBody.innerHTML = `
+  setPanelContent(`
     <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:14px">
       <div style="font-size:17px;font-weight:700">账户</div>
       <button id="panelClose" style="${panelBtn}">关闭</button>
@@ -1591,8 +1665,7 @@ async function openAccountPanel() {
       ${me.ib && me.ib.has ? '<button id="accClearIb" style="' + panelBtn + '">清除</button>' : ''}
     </div>
     ${isAdmin ? '<button id="openAdmin" style="width:100%;' + panelBtn + '">管理员设置</button>' : ''}
-  `;
-  $('panelClose').onclick = closePanel;
+  `);
   $('accSaveKey').onclick = async () => {
     const body = {};
     const k = $('accAiKey').value.trim();
@@ -1601,11 +1674,11 @@ async function openAccountPanel() {
     body.ai_model = $('accAiModel').value.trim();
     if (!k && !body.ai_base && !body.ai_model) return;
     const r = await api('/api/me/keys', { method: 'POST', body: JSON.stringify(body) });
-    if (r.ok) openAccountPanel(); else alert((await r.json()).error || '保存失败');
+    if (r.ok) openAccountPanel({ silent: true }); else alert((await r.json()).error || '保存失败');
   };
   if ($('accClearKey')) $('accClearKey').onclick = async () => {
     const r = await api('/api/me/keys', { method: 'POST', body: JSON.stringify({ clear_ai: true }) });
-    if (r.ok) openAccountPanel();
+    if (r.ok) openAccountPanel({ silent: true });
   };
   $('accSaveIb').onclick = async () => {
     const body = {};
@@ -1614,15 +1687,15 @@ async function openAccountPanel() {
     body.ib_machine = $('accIbMachine').value.trim();
     if (!k && !body.ib_machine) return;
     const r = await api('/api/me/keys', { method: 'POST', body: JSON.stringify(body) });
-    if (r.ok) openAccountPanel(); else alert((await r.json()).error || '保存失败');
+    if (r.ok) openAccountPanel({ silent: true }); else alert((await r.json()).error || '保存失败');
   };
   if ($('accClearIb')) $('accClearIb').onclick = async () => {
     const r = await api('/api/me/keys', { method: 'POST', body: JSON.stringify({ clear_ib: true }) });
-    if (r.ok) openAccountPanel();
+    if (r.ok) openAccountPanel({ silent: true });
   };
-  if ($('openAdmin')) $('openAdmin').onclick = openAdminPanel;
+  if ($('openAdmin')) $('openAdmin').onclick = () => openAdminPanel();
 }
-$('accountBtn').onclick = openAccountPanel;
+$('accountBtn').onclick = () => openAccountPanel();
 
 const MODE_LABEL = {
   closed: ['仅邀请码', '不开放注册，只认管理员发的一次性邀请码'],
@@ -1630,16 +1703,17 @@ const MODE_LABEL = {
   open: ['自由注册', '注册完直接用，适合放开的阶段'],
 };
 
-async function openAdminPanel() {
-  panelOverlay.hidden = false;
+async function openAdminPanel(opts) {
+  const silent = !!(opts && opts.silent);
+  const fresh = openPanelShell();
   try { closeSidebar(); } catch (e) {}
-  panelBody.innerHTML = '<div style="color:var(--muted);font-size:13px;padding:20px 0;text-align:center">加载中…</div>';
+  if (!silent) setPanelContent(skeletonAdmin(), { from: fresh ? 0 : undefined });
   let s = {}, u = {}, iv = {};
   try {
     const [r1, r2, r3] = await Promise.all([api('/api/admin/settings'), api('/api/admin/users'), api('/api/admin/invites')]);
-    if (!r1.ok) { panelBody.innerHTML = '<div style="color:#c33;font-size:13px">没有管理员权限</div>'; return; }
+    if (!r1.ok) { setPanelContent('<div style="color:#c33;font-size:13px;padding:10px 0">没有管理员权限</div>'); return; }
     s = await r1.json(); u = await r2.json(); iv = await r3.json();
-  } catch (e) { panelBody.innerHTML = '<div style="color:#c33;font-size:13px">加载失败</div>'; return; }
+  } catch (e) { setPanelContent('<div style="color:#c33;font-size:13px;padding:10px 0">加载失败</div>'); return; }
 
   const mode = s.reg_mode || 'approval';
   const users = u.users || [];
@@ -1681,7 +1755,7 @@ async function openAdminPanel() {
       ${!x.used_by ? `<button data-delinv="${x.code}" style="${panelBtn}">删除</button>` : ''}
     </div>`).join('') : '<div style="font-size:12px;color:var(--muted);padding:6px 0">还没有邀请码</div>';
 
-  panelBody.innerHTML = `
+  setPanelContent(`
     <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:14px">
       <div style="font-size:17px;font-weight:700">管理员设置</div>
       <div style="display:flex;gap:8px">
@@ -1704,14 +1778,14 @@ async function openAdminPanel() {
       <button id="genInvite" style="${panelBtn}">生成 5 个</button>
     </div>
     ${inviteRows}
-  `;
+  `);
   $('panelClose2').onclick = closePanel;
-  $('adminBack').onclick = openAccountPanel;
+  $('adminBack').onclick = () => openAccountPanel({ silent: true });
 
   panelBody.querySelectorAll('[data-mode]').forEach((el) => {
     el.onclick = async () => {
       await api('/api/admin/settings', { method: 'POST', body: JSON.stringify({ reg_mode: el.dataset.mode }) });
-      openAdminPanel();
+      openAdminPanel({ silent: true });
     };
   });
   panelBody.querySelectorAll('[data-approve]').forEach((el) => {
@@ -1720,13 +1794,13 @@ async function openAdminPanel() {
       if (q === null) return;
       const quota = q.trim() === '' ? 200000 : Number(q);
       await api('/api/admin/users/update', { method: 'POST', body: JSON.stringify({ id: el.dataset.approve, status: 'active', quota_tokens: quota }) });
-      openAdminPanel();
+      openAdminPanel({ silent: true });
     };
   });
   panelBody.querySelectorAll('[data-reject]').forEach((el) => {
     el.onclick = async () => {
       await api('/api/admin/users/update', { method: 'POST', body: JSON.stringify({ id: el.dataset.reject, status: 'disabled' }) });
-      openAdminPanel();
+      openAdminPanel({ silent: true });
     };
   });
   panelBody.querySelectorAll('[data-quota]').forEach((el) => {
@@ -1734,20 +1808,20 @@ async function openAdminPanel() {
       const q = prompt('新的月度 token 额度（-1 = 不限，0 = 停用额度）', '200000');
       if (q === null || q.trim() === '') return;
       await api('/api/admin/users/update', { method: 'POST', body: JSON.stringify({ id: el.dataset.quota, quota_tokens: Number(q) }) });
-      openAdminPanel();
+      openAdminPanel({ silent: true });
     };
   });
   panelBody.querySelectorAll('[data-toggle]').forEach((el) => {
     el.onclick = async () => {
       const [id, status] = el.dataset.toggle.split(':');
       await api('/api/admin/users/update', { method: 'POST', body: JSON.stringify({ id, status }) });
-      openAdminPanel();
+      openAdminPanel({ silent: true });
     };
   });
   panelBody.querySelectorAll('[data-delinv]').forEach((el) => {
     el.onclick = async () => {
       await api('/api/admin/invites/' + encodeURIComponent(el.dataset.delinv), { method: 'DELETE' });
-      openAdminPanel();
+      openAdminPanel({ silent: true });
     };
   });
   $('genInvite').onclick = async () => {
