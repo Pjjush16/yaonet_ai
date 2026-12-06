@@ -917,8 +917,10 @@ export class AgentWorkflow extends WorkflowEntrypoint {
               convo.push({ role: 'tool', tool_call_id: call.id, content: cleanText });
             }
             const uiShot = shot; // 界面只显示第一张（纯图），标注图留给模型
-            // 截图一律不落库：base64 只在这一次 SSE 传完就丢，库里只留尺寸元信息
-            await emit({ image: { mime: uiShot.mime, dropped: true, bytes: uiShot.bytes, name, width: uiShot.width, height: uiShot.height } });
+            // 截图不长期保存：只在中转表里放一会儿，前端取走就删，没取走的 5 分钟后也自动清。
+            // 事件里只留一个 shot id，所以 agent_events 不会因为图变大。
+            const shotId = await putShot(env, runId, uiShot.mime, uiShot.data, uiShot.bytes, uiShot.width, uiShot.height);
+            await emit({ image: { shot: shotId, mime: uiShot.mime, bytes: uiShot.bytes, name, width: uiShot.width, height: uiShot.height } });
           } else {
             convo.push({ role: 'tool', tool_call_id: call.id, content: cleanText });
           }
@@ -1068,9 +1070,10 @@ export default {
     if (path === '/api/agent/resume' && request.method === 'POST') return handleAgentResume(request, env, ctx);
     if (path === '/api/agent/events' && request.method === 'GET') return withAuth(request, env, handleAgentEvents);
     if (path === '/api/agent/status' && request.method === 'GET') return withAuth(request, env, handleAgentStatus);
+    if (path === '/api/agent/shot' && request.method === 'GET') return withAuth(request, env, handleAgentShot);
     if (path === '/api/agent/run' && request.method === 'GET') return withAuth(request, env, handleAgentRunInfo);
     if (path === '/api/version' && request.method === 'GET') {
-      return json({ build: '2026-12-06-1440' });
+      return json({ build: '2026-12-06-1445' });
     }
     if (path === '/api/models' && request.method === 'GET') return handleModels(request, env);
     if (path === '/api/diag/tools' && request.method === 'GET') return handleDiagTools(request, env);
@@ -4606,11 +4609,54 @@ async function syncStorageStat(env) {
 
 // 按“最久没有新消息的会话”整条淘汰，而不是抽掉中间某条消息——
 // 单条裁剪会把会话拦腰截断：用户点开看到的是没头没尾的回答，模型也失去上下文。
+let shotsTableReady = false;
+async function ensureShotsTable(env) {
+  if (shotsTableReady) return;
+  await env.DB.prepare(`CREATE TABLE IF NOT EXISTS agent_shots (
+    id TEXT PRIMARY KEY, run_id TEXT, mime TEXT, bytes INTEGER, width INTEGER, height INTEGER, data TEXT, created_at INTEGER)`).run();
+  shotsTableReady = true;
+}
+const SHOT_TTL_MS = 5 * 60 * 1000;
+async function putShot(env, runId, mime, data, bytes, width, height) {
+  try {
+    // 单行太大 D1 会拒写，直接放弃这张图，前端显示占位
+    if (String(data || '').length > 1600000) return '';
+    await ensureShotsTable(env);
+    const id = 'sh_' + Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
+    await env.DB.prepare('INSERT INTO agent_shots (id, run_id, mime, bytes, width, height, data, created_at) VALUES (?,?,?,?,?,?,?,?)')
+      .bind(id, runId || '', mime || 'image/png', Number(bytes) || 0, Number(width) || 0, Number(height) || 0, String(data || ''), Date.now()).run();
+    // 顺手清掉没被取走的（前端关页面、断线）
+    await env.DB.prepare('DELETE FROM agent_shots WHERE created_at < ?').bind(Date.now() - SHOT_TTL_MS).run();
+    return id;
+  } catch (e) {
+    console.log('[shot] put failed:', (e && e.message) || e);
+    return '';
+  }
+}
+async function takeShot(env, id) {
+  try {
+    await ensureShotsTable(env);
+    const row = await env.DB.prepare('SELECT mime, bytes, width, height, data, created_at FROM agent_shots WHERE id = ?').bind(id).first();
+    if (!row) return null;
+    await env.DB.prepare('DELETE FROM agent_shots WHERE id = ?').bind(id).run();
+    if (Number(row.created_at) < Date.now() - SHOT_TTL_MS) return null;
+    return row;
+  } catch (e) { return null; }
+}
+async function handleAgentShot(request, env, auth) {
+  const id = String(new URL(request.url).searchParams.get('id') || '');
+  if (!id.startsWith('sh_')) return json({ error: 'missing id' }, 400, request, env);
+  const row = await takeShot(env, id);
+  if (!row) return json({ error: 'expired' }, 404, request, env);
+  return json({ mime: row.mime, data: row.data, bytes: row.bytes, width: row.width, height: row.height }, 200, request, env);
+}
+
 let lastEventAgeAt = 0;
 async function pruneOldEvents(env, retentionMs) {
   const now = Date.now();
   if (now - lastEventAgeAt < 10 * 60 * 1000) return 0;
   lastEventAgeAt = now;
+  try { await env.DB.prepare('DELETE FROM agent_shots WHERE created_at < ?').bind(now - SHOT_TTL_MS).run(); } catch (e) {}
   try {
     const r = await env.DB.prepare('DELETE FROM agent_events WHERE rowid IN (SELECT rowid FROM agent_events WHERE created_at < ? LIMIT 3000)')
       .bind(now - (retentionMs || EVENT_RETENTION_MS)).run();

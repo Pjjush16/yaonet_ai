@@ -4,7 +4,7 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover, interactive-widget=resizes-content">
 <title>YAONET</title>
-<meta name="yaonet-build" content="2026-12-06-1440">
+<meta name="yaonet-build" content="2026-12-06-1445">
 <link rel="icon" href="/favicon.ico" sizes="any">
 <link rel="apple-touch-icon" href="/apple-touch-icon.png">
 <link href="https://fonts.googleapis.com/css2?family=Manrope:wght@400;500;600;700;800&display=swap" rel="stylesheet">
@@ -1455,6 +1455,24 @@ document.addEventListener('click', async (e) => {
     setTimeout(() => { if (label) label.textContent = originalText; btn.classList.remove('copied'); }, 2000);
   } catch (err) {}
 });
+
+// 截图不落库：服务端只在中转表放 5 分钟，这里取到就立刻转 Blob 显示，取完服务端即删。
+async function loadShotInto(block, image, onDone) {
+  if (!block || !image) return;
+  block.imageMeta = { width: image.width || 0, height: image.height || 0, bytes: image.bytes || 0 };
+  if (!image.shot) { block.shotSkipped = true; if (onDone) onDone(); return; }
+  try {
+    const r = await api('/api/agent/shot?id=' + encodeURIComponent(image.shot));
+    if (!r.ok) { block.shotSkipped = true; if (onDone) onDone(); return; }
+    const j = await r.json();
+    if (!j || !j.data) { block.shotSkipped = true; if (onDone) onDone(); return; }
+    const blob = b64ToBlob(j.data, j.mime || 'image/png');
+    block.imageUrl = URL.createObjectURL(blob);
+    block.imageMeta = { width: j.width || 0, height: j.height || 0, bytes: j.bytes || blob.size };
+    block.shotSkipped = false;
+  } catch (e) { block.shotSkipped = true; }
+  if (onDone) onDone();
+}
 
 async function api(path, opts={}) {
   const headers = { ...opts.headers };
@@ -3780,13 +3798,17 @@ async function runStream(aiIdx, searchEnabled, agentMode) {
               } catch (err) { console.warn('截图解码失败', err); }
             }
 
-            if (o.image && !o.image.data && o.image.dropped) {
+            if (o.image && !o.image.data) {
               const blocks = currentMessages[aiIdx].blocks || [];
+              let bi = -1;
               for (let i = blocks.length - 1; i >= 0; i--) {
                 const b = blocks[i];
-                if (b && b.type === 'tool' && b.status === 'running') { b.shotSkipped = true; b.imageMeta = { width: o.image.width, height: o.image.height, bytes: o.image.bytes }; break; }
+                if (b && b.type === 'tool' && b.status === 'running') { bi = i; break; }
               }
-              scheduleLiveDrawerRefresh();
+              if (bi >= 0) {
+                loadShotInto(blocks[bi], o.image, () => { scheduleLiveDrawerRefresh(); schedulePaint(false); });
+                scheduleLiveDrawerRefresh();
+              }
             }
 
             if (o.toolDone) {
@@ -4137,6 +4159,14 @@ async function resumeAgentRunInner(sessionId) {
       schedulePaint(false);
       scheduleLiveDrawerRefresh();
     }
+    if (o.image && !o.image.data) {
+      let bi = -1;
+      for (let i = msg.blocks.length - 1; i >= 0; i--) {
+        if (msg.blocks[i] && msg.blocks[i].type === 'tool') { bi = i; break; }
+      }
+      if (bi >= 0) loadShotInto(msg.blocks[bi], o.image, () => { schedulePaint(false); });
+    }
+
     if (o.image && o.image.data) {
       let bi = -1;
       for (let i = msg.blocks.length - 1; i >= 0; i--) {
