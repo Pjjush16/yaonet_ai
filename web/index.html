@@ -4,7 +4,7 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
 <title>YAONET</title>
-<meta name="yaonet-build" content="2026-12-06-2410">
+<meta name="yaonet-build" content="2026-12-06-0854">
 <link rel="icon" href="/favicon.ico" sizes="any">
 <link rel="apple-touch-icon" href="/apple-touch-icon.png">
 <link href="https://fonts.googleapis.com/css2?family=Manrope:wght@400;500;600;700;800&display=swap" rel="stylesheet">
@@ -1058,7 +1058,12 @@ if (typeof ResizeObserver !== 'undefined') {
   // 内容变长（流式输出、图片加载完）不一定触发 scroll 事件，
   // 高度一变就重新判断“还在不在底部”，否则按钮会缺席。
   if (messagesList) {
-    const roContent = new ResizeObserver(() => { syncScrollButton(); });
+    const roContent = new ResizeObserver(() => {
+      // 跟随中内容变高（流式片段、图片加载完）要立刻追下去，
+      // 只在 released 时才单纯更新按钮。
+      if (autoScroll) safeScrollToBottom();
+      else syncScrollButton();
+    });
     roContent.observe(messagesList);
   }
 }
@@ -1096,18 +1101,29 @@ function releaseAutoScroll() {
   syncScrollButton();
 }
 
-// touchstart 会误伤：点图片、点链接、选字都会触发，但那时人并没有滚动。
-// 拖动必然产生 touchmove，用它判断更准。
-['touchmove', 'wheel', 'mousedown'].forEach((evt) => {
-  chatScroll.addEventListener(evt, releaseAutoScroll, { passive: true, capture: true });
-});
+// 释放跟随只看“方向”，不看事件是否存在：手机上点击按钮、点图片、选字都会带出
+// touchmove/mousedown，若一有事件就释放，刚点完的 following 会立刻被打回 released。
+let lastScrollTop = 0;
+let touchStartY = 0;
+chatScroll.addEventListener('touchstart', (e) => {
+  if (e.touches && e.touches[0]) touchStartY = e.touches[0].clientY;
+}, { passive: true, capture: true });
+chatScroll.addEventListener('touchmove', (e) => {
+  const t = e.touches && e.touches[0];
+  if (t && t.clientY - touchStartY > 10) releaseAutoScroll();   // 手指下滑 = 内容上翻
+}, { passive: true, capture: true });
+chatScroll.addEventListener('wheel', (e) => {
+  if (e.deltaY < 0) releaseAutoScroll();
+}, { passive: true, capture: true });
 chatScroll.addEventListener('keydown', (e) => {
-  const keys = ['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End', ' '];
-  if (keys.includes(e.key)) releaseAutoScroll();
+  if (['ArrowUp', 'PageUp', 'Home'].includes(e.key)) releaseAutoScroll();
 });
 
 chatScroll.addEventListener('scroll', () => {
   // 不直接 return：用户中途扒拉时也要实时更新按钮。
+  const top = chatScroll.scrollTop;
+  if (autoScroll && !programmaticScroll && lastScrollTop > 8 && top < lastScrollTop - 2) releaseAutoScroll();
+  lastScrollTop = top;
   syncScrollButton();
   // 贴顶自动翻页：加两道闸，避免首帧 scrollTop=0 和刚插入后的抖动触发连翻
   // 只在用户自己扒到顶时自动翻；列表本来就短（autoScroll 还在跟随）就不自动拉
@@ -1117,6 +1133,16 @@ chatScroll.addEventListener('scroll', () => {
   }
 }, { passive: true });
 
+function jumpToBottom() {
+  if (!chatScroll) return;
+  // .chat-scroll 全局是 smooth，赋值会被动画化：跟随就会永远慢半拍，
+  // 点击后也会留一段“还在滚”的尾巴。这里临时关掉，直接落位。
+  const prev = chatScroll.style.scrollBehavior;
+  chatScroll.style.scrollBehavior = 'auto';
+  chatScroll.scrollTop = chatScroll.scrollHeight;
+  chatScroll.style.scrollBehavior = prev;
+}
+
 function safeScrollToBottom() {
   if (!chatScroll) return;
   if (!autoScroll) {
@@ -1125,10 +1151,12 @@ function safeScrollToBottom() {
     return;
   }
   programmaticScroll = true;
-  chatScroll.scrollTop = chatScroll.scrollHeight;
+  jumpToBottom();
   requestAnimationFrame(() => {
+    jumpToBottom();              // 图片/字体撑高后再校一次
     requestAnimationFrame(() => {
       programmaticScroll = false;
+      if (autoScroll) lastScrollTop = chatScroll.scrollTop;
       syncScrollButton();
     });
   });
@@ -1136,44 +1164,24 @@ function safeScrollToBottom() {
 
 function forceScrollToBottom() {
   if (!chatScroll) return;
-  // 点击 = 明确进入 following 状态，并滚到底。
+  // 点击 = 明确进入 following，并立刻落到底。
+  // 不赌 smooth 时长，也不再“超时没到底就退回 released”——那正是点了不跟随的原因。
   autoScroll = true;
   programmaticScroll = true;
   scrollToBottomBtn.classList.remove('visible');
   scrollToBottomBtn.setAttribute('aria-hidden', 'true');
+  jumpToBottom();
 
-  let done = false;
-  const finish = () => {
-    if (done) return;
-    done = true;
+  let frames = 0;
+  const settle = () => {
+    jumpToBottom();
+    if (++frames < 3) { requestAnimationFrame(settle); return; }
     programmaticScroll = false;
-    // 到底了就待在 following（按钮因 isAtBottom 自动隐藏）；
-    // 滚动被打断、人还悬在半路，就退回 released，让按钮重新出现。
-    if (autoScroll && !isAtBottom()) autoScroll = false;
+    lastScrollTop = chatScroll.scrollTop;
+    if (!isAtBottom()) autoScroll = false;   // 极端：落位瞬间内容又变高，退回并让按钮出现
     syncScrollButton();
   };
-
-  // 优先用 scrollend：它才是“滚动真的停了”的权威信号。
-  if ('onscrollend' in chatScroll) {
-    chatScroll.addEventListener('scrollend', finish, { once: true });
-  }
-  chatScroll.scrollTo({ top: chatScroll.scrollHeight, behavior: 'smooth' });
-
-  // 兜底：smooth 的时长不可控，不猜定时器，直接等“位置连续两帧不变”或超时。
-  const start = performance.now();
-  let lastTop = -1;
-  const tick = () => {
-    if (done) return;
-    const top = chatScroll.scrollTop;
-    if (isAtBottom() || (top === lastTop && performance.now() - start > 160) ||
-        performance.now() - start > 1500) {
-      finish();
-      return;
-    }
-    lastTop = top;
-    requestAnimationFrame(tick);
-  };
-  requestAnimationFrame(tick);
+  requestAnimationFrame(settle);
 }
 if (scrollToBottomBtn) {
   scrollToBottomBtn.setAttribute('aria-hidden', 'true');
