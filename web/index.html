@@ -4,7 +4,7 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover, interactive-widget=resizes-content">
 <title>YAONET</title>
-<meta name="yaonet-build" content="2026-12-06-1470">
+<meta name="yaonet-build" content="2026-12-06-1475">
 <link rel="icon" href="/favicon.ico" sizes="any">
 <link rel="apple-touch-icon" href="/apple-touch-icon.png">
 <link href="https://fonts.googleapis.com/css2?family=Manrope:wght@400;500;600;700;800&display=swap" rel="stylesheet">
@@ -74,7 +74,7 @@
   .model-picker select{height:32px;padding:0 30px 0 12px;background:var(--surface);border:1px solid var(--border);border-radius:8px;font-size:.82rem;color:var(--text);appearance:none;outline:none}
 
   /* 聊天区 */
-  .chat-scroll{flex:1;overflow-y:auto;display:flex;flex-direction:column;scroll-behavior:smooth;min-height:0}
+  .chat-scroll{flex:1;overflow-y:auto;display:flex;flex-direction:column;scroll-behavior:smooth;min-height:0;overscroll-behavior:contain}
 
   /* 欢迎页 */
   .welcome{flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;padding:40px 20px 20px;text-align:center}
@@ -259,19 +259,11 @@
   /* 左侧 Chip。底栏所有按钮统一 32px 高，放在同一行（chip / 附件 / 发送 / 停止）。
      左组可收缩、右组绝不压缩：窄屏时宁可让文字退化成简称，也不能让圆钮压到 chip 上。 */
   .action-chips { display: flex; gap: 6px; align-items: center; min-width: 0; flex: 1 1 auto; overflow: hidden; }
-  /* 选中态用一层渐变淡入，不做缩放弹跳 */
-  .chip {position:relative;isolation:isolate;overflow:hidden;display:inline-flex;align-items:center;gap:5px;height:32px;padding:0 14px;border-radius:999px;background:transparent;border:1px solid var(--border);color:var(--text-2);font-size:13px;font-weight:500;line-height:1;white-space:nowrap;cursor:pointer;user-select:none;
-    transition:color .34s var(--ease-ios),border-color .34s var(--ease-ios),box-shadow .34s var(--ease-ios),transform .18s var(--ease-ios)}
-  .chip::before {content:'';position:absolute;inset:-1px;border-radius:inherit;opacity:0;z-index:-1;
-    background:linear-gradient(135deg,#4a8a72 0%,#2d5a4a 52%,#1d4033 100%);
-    transition:opacity .34s var(--ease-ios)}
+  /* 选中态：颜色平滑过渡过去，不做缩放弹跳 */
+  .chip {display:inline-flex;align-items:center;gap:5px;height:32px;padding:0 14px;border-radius:999px;background:transparent;border:1px solid var(--border);color:var(--text-2);font-size:13px;font-weight:500;line-height:1;white-space:nowrap;cursor:pointer;user-select:none;
+    transition:background-color .3s var(--ease-ios),border-color .3s var(--ease-ios),color .3s var(--ease-ios),transform .18s var(--ease-ios)}
   .chip:hover { background: var(--sidebar-hover); }
-  .chip.active { color:#fff;border-color:transparent;box-shadow:0 8px 20px -12px rgba(45,90,74,.85); }
-  .chip.active::before { opacity:1; }
-  @media (prefers-color-scheme: dark){
-    .chip::before { background:linear-gradient(135deg,#b7e6d4 0%,#8ccdb6 55%,#63ab92 100%); }
-    .chip.active { color:#0f0f0f;box-shadow:0 8px 20px -12px rgba(127,191,168,.55); }
-  }
+  .chip.active { background: var(--accent-soft); border-color: rgba(45,90,74,0.3); color: var(--accent); }
   .chip svg { width: 16px; height: 16px; flex: 0 0 16px; }
   .chip { flex: 0 1 auto; min-width: 0; line-height: 1.35; }
   /* 行高不能压到 1：Agent 的 g 有下伸部，配合 overflow:hidden 会被裁掉半截 */
@@ -294,7 +286,7 @@
   .stop-btn svg { width: 12px; height: 12px; }
 
   .welcome-composer-slot{width:100%;padding:0 20px calc(16px + env(safe-area-inset-bottom));flex-shrink:0}
-  .scroll-to-bottom-btn{position:absolute;right:20px;bottom:0;z-index:20;width:36px;height:36px;border-radius:50%;border:none;padding:0;display:grid;place-items:center;background:var(--surface);color:var(--accent);box-shadow:0 2px 8px rgba(0,0,0,.08), 0 0 0 1px var(--border);cursor:pointer;opacity:0;transform:scale(.6);pointer-events:none;transition:opacity .2s ease,transform .25s cubic-bezier(0.34, 1.56, 0.64, 1),background .15s ease,color .15s ease}
+  .scroll-to-bottom-btn{position:absolute;right:20px;bottom:0;z-index:20;width:36px;height:36px;border-radius:50%;border:none;padding:0;display:grid;place-items:center;background:var(--surface);color:var(--accent);box-shadow:0 2px 8px rgba(0,0,0,.08), 0 0 0 1px var(--border);cursor:pointer;opacity:0;transform:scale(.92);pointer-events:none;transition:opacity .2s ease,transform .25s cubic-bezier(.22,1,.36,1),background .15s ease,color .15s ease}
   .scroll-to-bottom-btn.visible{opacity:1;transform:scale(1);pointer-events:auto}
   .scroll-to-bottom-btn.visible:active{transform:scale(.88);transition-duration:.09s}
   .scroll-to-bottom-btn:hover{background:var(--accent-soft);color:var(--accent)}
@@ -492,9 +484,8 @@
   @keyframes breathe{0%,100%{opacity:.55}50%{opacity:1}}
   .loading-dots{animation:breathe 1.8s var(--ease-out) infinite}
 
-  /* 回到底部：箭头有一点点“往下压”的预备动作 */
-  @keyframes btnNudge{from{transform:translateY(-2px)}to{transform:translateY(0)}}
-  .scroll-to-bottom-btn.visible .btn-arrow{animation:btnNudge .26s var(--spring-soft) both}
+  /* 回到底部：按钮直接淡入，不做预备抖动 */
+  .scroll-to-bottom-btn.visible .btn-arrow{animation:none}
 
   /* 附件预览：缩略图一张张弹出来 */
   .attach-tray .preview{animation:popIn .2s var(--ease-ios) both}
@@ -642,10 +633,8 @@
   button:active,.auth-btn:active,.older-btn:active,.action-btn:active,.sidebar-item:active{transform:scale(.965)}
 
   /* 登录页 */
-  #loginScreen{position:fixed;left:0;right:0;top:0;height:var(--app-h,100vh);display:flex;align-items:center;justify-content:center;z-index:100;
-    background:radial-gradient(130% 95% at 50% -18%,var(--accent-soft) 0%,transparent 62%),var(--bg)}
-  .auth-card{width:300px;padding:30px;border-radius:20px;background:var(--surface);border:1px solid var(--border);
-    box-shadow:0 26px 70px -38px rgba(0,0,0,.45);animation:authIn .64s var(--spring) both}
+  #loginScreen{position:fixed;left:0;right:0;top:0;height:var(--app-h,100vh);display:flex;align-items:center;justify-content:center;z-index:100;background:var(--bg)}
+  .auth-card{width:300px;padding:30px;border-radius:16px;background:var(--surface);border:1px solid var(--border);animation:authIn .64s var(--spring) both}
   @keyframes authIn{from{opacity:0;transform:translateY(26px) scale(.955)}to{opacity:1;transform:none}}
   .auth-logo{text-align:center;margin-bottom:20px;font-weight:800;letter-spacing:-.01em;animation:authItem .52s var(--ease-ios) .06s both}
   .auth-logo span{color:var(--accent)}
@@ -659,19 +648,14 @@
   .auth-form>*:nth-child(7){animation-delay:.32s}
   .auth-form>*:nth-child(8){animation-delay:.35s}
   @keyframes authItem{from{opacity:0;transform:translateY(10px)}to{opacity:1;transform:none}}
-  .auth-input{width:100%;padding:11px 12px;margin-bottom:10px;border:1px solid var(--border);border-radius:11px;background:var(--bg);color:var(--text);outline:none;
+  .auth-input{width:100%;padding:10px;margin-bottom:10px;border:1px solid var(--border);border-radius:8px;background:var(--bg);color:var(--text);outline:none;
     transition:border-color .24s var(--ease-ios),box-shadow .3s var(--ease-ios),background .24s var(--ease-ios)}
-  .auth-input:focus{border-color:var(--accent);box-shadow:0 0 0 3.5px var(--accent-soft)}
+  .auth-input:focus{border-color:var(--accent)}
   .auth-input-last{margin-bottom:16px}
-  .auth-btn{width:100%;padding:11px;border:none;border-radius:11px;font-weight:600;font-size:.92rem;color:#fff;cursor:pointer;
-    background:linear-gradient(135deg,#3f7d66 0%,#2d5a4a 55%,#224b3d 100%);
-    box-shadow:0 10px 24px -14px rgba(45,90,74,.9)}
-  @media (prefers-color-scheme: dark){
-    .auth-btn{color:#0f0f0f;background:linear-gradient(135deg,#b7e6d4 0%,#8ccdb6 55%,#63ab92 100%);box-shadow:0 10px 24px -14px rgba(127,191,168,.55)}
-  }
+  .auth-btn{width:100%;padding:10px;border:none;border-radius:8px;font-weight:600;background:var(--accent);color:var(--bg);cursor:pointer}
   .auth-err{color:#d33b2c;font-size:12px;text-align:center;margin-top:10px}
   .auth-note{color:var(--text-3);font-size:12px;text-align:center;margin-top:10px}
-  .auth-switch{width:100%;margin-top:12px;background:none;border:none;color:var(--text-3);font-size:13px;cursor:pointer;padding:6px;border-radius:9px}
+  .auth-switch{width:100%;margin-top:12px;background:none;border:none;color:var(--muted,var(--text-3));font-size:13px;cursor:pointer;padding:6px;border-radius:9px}
   .auth-switch:active{background:var(--sidebar-hover)}
 
   /* 底部面板：iOS sheet 上滑 */
