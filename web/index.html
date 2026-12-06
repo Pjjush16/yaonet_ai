@@ -4,7 +4,7 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover, interactive-widget=resizes-content">
 <title>YAONET</title>
-<meta name="yaonet-build" content="2026-12-06-1480">
+<meta name="yaonet-build" content="2026-12-06-1490">
 <link rel="icon" href="/favicon.ico" sizes="any">
 <link rel="apple-touch-icon" href="/apple-touch-icon.png">
 <link href="https://fonts.googleapis.com/css2?family=Manrope:wght@400;500;600;700;800&display=swap" rel="stylesheet">
@@ -669,6 +669,9 @@
   /* 输入区聚焦 */
   .composer:focus-within{box-shadow:0 12px 30px -28px rgba(0,0,0,.5)}
 
+
+  /* 流式重绘会整条重建 DOM：已有内容不能再播一遍入场动画，否则每来一个工具事件就闪一下 */
+  .msg.rebuild, .msg.rebuild *{animation:none!important}
 
   @media (prefers-reduced-motion: reduce){
     *,*::before,*::after{animation-duration:.01ms!important;animation-iteration-count:1!important;transition-duration:.01ms!important}
@@ -4181,7 +4184,7 @@ async function resumeAgentRunInner(sessionId) {
       errEl.textContent = '执行失败：' + resumeError;
       fresh.insertBefore(errEl, fresh.querySelector('.msg-actions'));
     }
-    if (old) old.replaceWith(fresh);
+    if (old) { fresh.classList.add('rebuild'); old.replaceWith(fresh); }
     else messagesList.appendChild(fresh);
     const c2 = fresh.querySelector('.timeline-content');
     if (c2) c2.scrollTop = Math.max(prevScroll, 0);
