@@ -4,7 +4,7 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
 <title>YAONET</title>
-<meta name="yaonet-build" content="2026-12-06-0854">
+<meta name="yaonet-build" content="2026-12-06-0908">
 <link rel="icon" href="/favicon.ico" sizes="any">
 <link rel="apple-touch-icon" href="/apple-touch-icon.png">
 <link href="https://fonts.googleapis.com/css2?family=Manrope:wght@400;500;600;700;800&display=swap" rel="stylesheet">
@@ -121,7 +121,8 @@
   
   .timeline-content { display: none; font-size: .85rem; color: var(--text-3); line-height: 1.6; padding-bottom: 12px; }
   /* 展开永远受高度限制、自己滚：思考再长也不把消息挤成一面墙 */
-  .timeline-box.open .timeline-content { display: block; max-height: min(46vh, 320px); overflow-y: auto; overscroll-behavior: contain; -webkit-overflow-scrolling: touch; scrollbar-width: thin; }
+  /* 展开就限高可滚：老 WebView 不认 min() 时用 320px 兜底，避免整条声明失效后无限铺开 */
+  .timeline-box.open .timeline-content { display: block; max-height: 320px; max-height: min(46vh, 320px); overflow-y: auto; overscroll-behavior: contain; -webkit-overflow-scrolling: touch; scrollbar-width: thin; }
   .timeline-box.open .timeline-content::-webkit-scrollbar { width: 4px; }
   .timeline-box.open .timeline-content::-webkit-scrollbar-thumb { background: var(--border-strong); border-radius: 4px; }
   /* 收起时露出一行预览，知道它在动，但不占地方 */
@@ -142,7 +143,10 @@
   .think-fold.open .think-fold-head svg { transform: rotate(180deg); }
   .think-detail-body { color: var(--text-2); font-size: .88rem; line-height: 1.75; white-space: pre-wrap; overflow-wrap: anywhere; }
   .think-fold-body { display: none; color: var(--text-2); font-size: .87rem; line-height: 1.7; white-space: pre-wrap; margin-top: 8px; overflow-wrap: anywhere; }
-  .think-fold.open .think-fold-body { display: block; }
+  /* 详情里的「思考」段：展开同样限高，否则一整段铺开把参数和结果挤到屏幕外 */
+  .think-fold.open .think-fold-body { display: block; max-height: 260px; max-height: min(38vh, 260px); overflow-y: auto; overscroll-behavior: contain; -webkit-overflow-scrolling: touch; scrollbar-width: thin; }
+  .think-fold.open .think-fold-body::-webkit-scrollbar { width: 4px; }
+  .think-fold.open .think-fold-body::-webkit-scrollbar-thumb { background: var(--border-strong); border-radius: 4px; }
 
   /* 思考块与工具块 */
   .block-step { display: flex; align-items: flex-start; gap: 8px; margin-bottom: 12px; font-size: .85rem; color: var(--text-2); position: relative; cursor: pointer; transition: opacity .2s; }
