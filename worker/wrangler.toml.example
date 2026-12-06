@@ -36,8 +36,7 @@ RESUME_BASE_URL = "https://ai.example.com"
 
 # ---- Agent 沙箱（可选）----
 # 配了这里，所有人默认共用这台机器；想一人一台，让用户在「账户」里填自己的。
-# 管理员可以在「账户 → 自己的 InstaBox」点「接管到我的账户」，
-# 把这里的值搬进用户表，之后环境变量只当兜底。
+# 用户自己填了就以他的为准，这里退居兜底。
 # INSTABOX_API_KEY = "ib_..."          # 更推荐：wrangler secret put INSTABOX_API_KEY
 # INSTABOX_MACHINE_ID = "m_xxxx"
 # INSTABOX_LEASE = "keepalive"          # 租约名，不是时长

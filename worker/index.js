@@ -1054,7 +1054,7 @@ export default {
     if (path === '/api/agent/status' && request.method === 'GET') return withAuth(request, env, handleAgentStatus);
     if (path === '/api/agent/run' && request.method === 'GET') return withAuth(request, env, handleAgentRunInfo);
     if (path === '/api/version' && request.method === 'GET') {
-      return json({ build: '2026-12-06-1400' });
+      return json({ build: '2026-12-06-1405' });
     }
     if (path === '/api/models' && request.method === 'GET') return handleModels(request, env);
     if (path === '/api/diag/tools' && request.method === 'GET') return handleDiagTools(request, env);
@@ -3813,38 +3813,16 @@ async function handleUpdateKeys(request, env, auth) {
   let body;
   try { body = await request.json(); } catch (e) { return json({ error: 'Invalid JSON' }, 400, request, env); }
 
-  // 管理员可以把平台环境变量里的凭据“接管”到自己账户：接管后以用户表为准，
-  // 环境变量退居兜底，页面上也不会再是两个空框。
-  const claimAi = body.claim_ai_from_env === true;
-  const claimIb = body.claim_ib_from_env === true;
-  if (claimAi || claimIb) {
-    const me = await currentUser(env, auth);
-    if (!me || me.role !== 'admin') return json({ error: '需要管理员权限' }, 403, request, env);
-  }
-
   const sets = [];
   const vals = [];
-  if (claimAi) {
-    const k = String(env.AI_API_KEY || '').trim();
-    if (!k) return json({ error: '环境变量里没有 AI_API_KEY' }, 400, request, env);
-    sets.push('ai_key = ?'); vals.push(await encryptSecret(env, k));
-    if (env.AI_BASE_URL) { sets.push('ai_base = ?'); vals.push(String(env.AI_BASE_URL).trim()); }
-    if (env.AI_MODEL) { sets.push('ai_model = ?'); vals.push(String(env.AI_MODEL).trim()); }
-  } else if (body.clear_ai === true) { sets.push("ai_key = ''"); }
+  if (body.clear_ai === true) { sets.push("ai_key = ''"); }
   else if (typeof body.ai_key === 'string' && body.ai_key.trim()) {
     sets.push('ai_key = ?'); vals.push(await encryptSecret(env, body.ai_key));
   }
-  if (!claimAi) {
-    if (typeof body.ai_base === 'string') { sets.push('ai_base = ?'); vals.push(body.ai_base.trim()); }
-    if (typeof body.ai_model === 'string') { sets.push('ai_model = ?'); vals.push(body.ai_model.trim()); }
-  }
+  if (typeof body.ai_base === 'string') { sets.push('ai_base = ?'); vals.push(body.ai_base.trim()); }
+  if (typeof body.ai_model === 'string') { sets.push('ai_model = ?'); vals.push(body.ai_model.trim()); }
 
-  if (claimIb) {
-    const k = String(env.INSTABOX_API_KEY || '').trim();
-    if (!k) return json({ error: '环境变量里没有 INSTABOX_API_KEY' }, 400, request, env);
-    sets.push('ib_key = ?'); vals.push(await encryptSecret(env, k));
-    sets.push('ib_machine = ?'); vals.push(String(env.INSTABOX_MACHINE_ID || '').trim());
-  } else if (body.clear_ib === true) { sets.push("ib_key = ''", "ib_machine = ''"); }
+  if (body.clear_ib === true) { sets.push("ib_key = ''", "ib_machine = ''"); }
   else {
     if (typeof body.ib_key === 'string' && body.ib_key.trim()) { sets.push('ib_key = ?'); vals.push(await encryptSecret(env, body.ib_key)); }
     if (typeof body.ib_machine === 'string') { sets.push('ib_machine = ?'); vals.push(body.ib_machine.trim()); }

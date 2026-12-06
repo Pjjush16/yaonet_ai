@@ -4,7 +4,7 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover, interactive-widget=resizes-content">
 <title>YAONET</title>
-<meta name="yaonet-build" content="2026-12-06-1400">
+<meta name="yaonet-build" content="2026-12-06-1405">
 <link rel="icon" href="/favicon.ico" sizes="any">
 <link rel="apple-touch-icon" href="/apple-touch-icon.png">
 <link href="https://fonts.googleapis.com/css2?family=Manrope:wght@400;500;600;700;800&display=swap" rel="stylesheet">
@@ -1665,7 +1665,6 @@ async function openAccountPanel(opts) {
     <div style="display:flex;gap:8px;margin-bottom:18px">
       <button id="accSaveKey" style="${panelBtnMain}">保存</button>
       ${me.byok ? '<button id="accClearKey" style="' + panelBtn + '">清除</button>' : ''}
-      ${isAdmin && aiSrc === 'env' ? '<button id="accClaimAi" style="' + panelBtn + '">接管到我的账户</button>' : ''}
     </div>
 
     <div style="font-size:13px;font-weight:600;margin-bottom:8px">自己的 InstaBox</div>
@@ -1677,7 +1676,6 @@ async function openAccountPanel(opts) {
     <div style="display:flex;gap:8px;margin-bottom:18px">
       <button id="accSaveIb" style="${panelBtnMain}">保存</button>
       ${me.ib && me.ib.has ? '<button id="accClearIb" style="' + panelBtn + '">清除</button>' : ''}
-      ${isAdmin && ibSrc === 'env' ? '<button id="accClaimIb" style="' + panelBtn + '">接管到我的账户</button>' : ''}
     </div>
     ${isAdmin ? '<button id="openAdmin" style="width:100%;' + panelBtn + '">管理员设置</button>' : ''}
   `);
@@ -1690,14 +1688,6 @@ async function openAccountPanel(opts) {
     if (!k && !body.ai_base && !body.ai_model) return;
     const r = await api('/api/me/keys', { method: 'POST', body: JSON.stringify(body) });
     if (r.ok) openAccountPanel({ silent: true }); else alert((await r.json()).error || '保存失败');
-  };
-  if ($('accClaimAi')) $('accClaimAi').onclick = async () => {
-    const r = await api('/api/me/keys', { method: 'POST', body: JSON.stringify({ claim_ai_from_env: true }) });
-    if (r.ok) openAccountPanel({ silent: true }); else alert((await r.json()).error || '接管失败');
-  };
-  if ($('accClaimIb')) $('accClaimIb').onclick = async () => {
-    const r = await api('/api/me/keys', { method: 'POST', body: JSON.stringify({ claim_ib_from_env: true }) });
-    if (r.ok) openAccountPanel({ silent: true }); else alert((await r.json()).error || '接管失败');
   };
   if ($('accClearKey')) $('accClearKey').onclick = async () => {
     const r = await api('/api/me/keys', { method: 'POST', body: JSON.stringify({ clear_ai: true }) });
