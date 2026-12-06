@@ -566,10 +566,13 @@ export class AgentWorkflow extends WorkflowEntrypoint {
       const row = await env.DB.prepare('SELECT * FROM agent_runs WHERE id = ?').bind(runId).first();
       if (!row) throw new Error('run_not_found');
       if (row.status === 'canceled') return { canceled: true };
+      // 已经收尾过的 run 被再次拉起（重试 / 重复回调）：直接退出，不要再跑一轮工具。
+      if (row.status === 'done') return { skipped: 'already_done' };
       await env.DB.prepare('UPDATE agent_runs SET status = ?, updated_at = ? WHERE id = ?').bind('running', Date.now(), runId).run();
       return { canceled: false, state: JSON.parse(row.state || '{}') };
     });
     if (loaded.canceled) return { ok: false, canceled: true };
+    if (loaded.skipped) return { ok: true, skipped: loaded.skipped };
 
     const st = loaded.state || {};
     const sessionId = st.sessionId || '';
@@ -639,7 +642,7 @@ export class AgentWorkflow extends WorkflowEntrypoint {
           // 连一轮 LLM 都放不下了：直接收尾，别再烧预算
           await emit({ delta: '\n\n_（先停在这里，机器上的状态已保留；回复「继续」可以从当前进度接着做。）_' });
           if (acc.trim() || rAcc.trim() || tCalls.length) {
-            await insertAssistantMessage(env, sessionId, acc || '', rAcc || '', JSON.stringify({ v: 2, tools: tCalls, timeline }), agentMode);
+            await insertAssistantMessage(env, sessionId, acc || '', rAcc || '', JSON.stringify({ v: 2, tools: tCalls, timeline }), agentMode, runId);
           }
           await emit({ done: true });
           await finishRun(env, runId, 'done');
@@ -759,7 +762,7 @@ export class AgentWorkflow extends WorkflowEntrypoint {
             continue;
           }
           if (acc.trim() || rAcc.trim() || tCalls.length) {
-            await insertAssistantMessage(env, sessionId, acc || '', rAcc || '', JSON.stringify({ v: 2, tools: tCalls, timeline }), agentMode);
+            await insertAssistantMessage(env, sessionId, acc || '', rAcc || '', JSON.stringify({ v: 2, tools: tCalls, timeline }), agentMode, runId);
           }
           await emit({ done: true });
           await finishRun(env, runId, 'done');
@@ -900,7 +903,7 @@ export class AgentWorkflow extends WorkflowEntrypoint {
             await emit({ delta: '\n\n_（先停在这里，云端机器上的状态已保留，回复「继续」可以从当前进度接着做。）_' });
           }
           if (acc.trim() || rAcc.trim() || tCalls.length) {
-            await insertAssistantMessage(env, sessionId, acc || '', rAcc || '', JSON.stringify({ v: 2, tools: tCalls, timeline }), agentMode);
+            await insertAssistantMessage(env, sessionId, acc || '', rAcc || '', JSON.stringify({ v: 2, tools: tCalls, timeline }), agentMode, runId);
           }
           await emit({ done: true });
           await finishRun(env, runId, 'done');
@@ -1000,7 +1003,7 @@ export default {
     if (path === '/api/agent/status' && request.method === 'GET') return withAuth(request, env, handleAgentStatus);
     if (path === '/api/agent/run' && request.method === 'GET') return withAuth(request, env, handleAgentRunInfo);
     if (path === '/api/version' && request.method === 'GET') {
-      return json({ build: '2026-12-06-1030' });
+      return json({ build: '2026-12-06-1040' });
     }
     if (path === '/api/models' && request.method === 'GET') return handleModels(request, env);
     if (path === '/api/diag/tools' && request.method === 'GET') return handleDiagTools(request, env);
@@ -1769,9 +1772,14 @@ async function handleAgentRunInfo(request, env) {
   if (!sessionId) return json({ error: 'missing session_id' }, 400, request, env);
   try {
     await ensureAgentRunTable(env);
-    const row = await env.DB.prepare(`SELECT id, status, created_at, updated_at
+    let row = await env.DB.prepare(`SELECT id, status, created_at, updated_at, message_id
       FROM agent_runs WHERE session_id = ? ORDER BY updated_at DESC LIMIT 1`)
       .bind(sessionId).first();
+    if (!row) {
+      row = await env.DB.prepare(`SELECT id, status, created_at, updated_at
+        FROM agent_runs WHERE session_id = ? ORDER BY updated_at DESC LIMIT 1`)
+        .bind(sessionId).first();
+    }
     return json({ run: row || null }, 200, request, env);
   } catch (e) {
     return json({ error: String((e && e.message) || e) }, 500, request, env);
@@ -1915,7 +1923,7 @@ async function handleAgentResume(request, env, ctx) {
       onDurableWait
     );
     if (acc.trim() || rAcc.trim() || tCalls.length) {
-      await insertAssistantMessage(env, sessionId, acc || '', rAcc || '', JSON.stringify({ v: 2, tools: tCalls, timeline }), agentMode);
+      await insertAssistantMessage(env, sessionId, acc || '', rAcc || '', JSON.stringify({ v: 2, tools: tCalls, timeline }), agentMode, runId);
     }
     await finishRun(env, runId, 'done');
     return json({ ok: true, run_id: runId, done: true }, 200, request, env);
@@ -2117,7 +2125,7 @@ async function handleChat(request, env, auth, ctx) {
 
     try {
       if (success && (acc.trim() || rAcc.trim() || tCalls.length > 0)) {
-        await insertAssistantMessage(env, sessionId, acc || '', rAcc || '', JSON.stringify({ v: 2, tools: tCalls, timeline }), agentMode);
+        await insertAssistantMessage(env, sessionId, acc || '', rAcc || '', JSON.stringify({ v: 2, tools: tCalls, timeline }), agentMode, runId);
       }
       if (success && durableUsed) await finishRun(env, runId, 'done');
       await writeChain;
@@ -3415,6 +3423,8 @@ async function handleDiagLast(request, env) {
 }
 
 // 调试用：最近落库的消息（只给长度和时间，不吐正文），用来确认“到底有没有写进去”。
+
+
 async function handleDiagRuns(request, env) {
   const token = request.headers.get('x-diag-token') || '';
   if (!env.DIAG_TOKEN || token !== env.DIAG_TOKEN) return json({ error: 'forbidden' }, 403, request, env);
@@ -3707,18 +3717,61 @@ function stripInternalTalkFromTimeline(json) {
   return json;
 }
 
-async function insertAssistantMessage(env, sessionId, content, reasoning, toolCallsJson, agentMode) {
+// 同一次执行（run）只允许一条 assistant 消息。
+// 靠 messages.run_id 做幂等键：无论哪个 invocation 收尾、收尾几次，都是 UPDATE 同一条。
+let runIdColsReady = false;
+async function ensureRunIdColumns(env) {
+  if (runIdColsReady) return;
+  try { await env.DB.prepare('ALTER TABLE messages ADD COLUMN run_id TEXT').run(); } catch (e) {}
+  try { await env.DB.prepare('ALTER TABLE agent_runs ADD COLUMN message_id INTEGER').run(); } catch (e) {}
+  try { await env.DB.prepare('CREATE UNIQUE INDEX IF NOT EXISTS idx_messages_run ON messages (run_id) WHERE run_id IS NOT NULL').run(); } catch (e) {}
+  runIdColsReady = true;
+}
+
+async function insertAssistantMessage(env, sessionId, content, reasoning, toolCallsJson, agentMode, runId) {
   content = stripInternalTalk(content);
   toolCallsJson = stripInternalTalkFromTimeline(toolCallsJson);
   const size = textBytes(content) + textBytes(reasoning) + textBytes(toolCallsJson);
   const now = Date.now();
   await ensureAgentModeColumn(env);
-  await env.DB.batch([
-    env.DB.prepare(`INSERT INTO messages (session_id, role, content, reasoning_content, tool_calls, image_data, created_at, size_bytes, agent_mode) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`)
-      .bind(sessionId, 'assistant', content || '', reasoning || '', toolCallsJson || '[]', null, now, size, agentMode ? 1 : 0),
-    env.DB.prepare(`UPDATE storage_stats SET total_bytes = total_bytes + ? WHERE id = 1`).bind(size)
-  ]);
-  await purgeIfNeeded(env);
+  const rid = runId ? String(runId) : '';
+  if (rid) await ensureRunIdColumns(env);
+  try {
+    if (rid) {
+      const prev = await env.DB.prepare('SELECT id, size_bytes FROM messages WHERE run_id = ? ORDER BY id ASC LIMIT 1').bind(rid).first();
+      if (prev && prev.id) {
+        // 同一 run 的第二次收尾：覆盖内容，不动 created_at（否则消息会在列表里跳位）
+        const delta = size - Number(prev.size_bytes || 0);
+        await env.DB.batch([
+          env.DB.prepare('UPDATE messages SET content = ?, reasoning_content = ?, tool_calls = ?, size_bytes = ?, agent_mode = ? WHERE id = ?')
+            .bind(content || '', reasoning || '', toolCallsJson || '[]', size, agentMode ? 1 : 0, prev.id),
+          env.DB.prepare('UPDATE storage_stats SET total_bytes = total_bytes + ? WHERE id = 1').bind(delta)
+        ]);
+        try { await env.DB.prepare('UPDATE agent_runs SET message_id = ?, updated_at = ? WHERE id = ?').bind(prev.id, now, rid).run(); } catch (e) {}
+        await purgeIfNeeded(env);
+        return prev.id;
+      }
+    }
+    const ins = await env.DB.prepare(`INSERT INTO messages (session_id, role, content, reasoning_content, tool_calls, image_data, created_at, size_bytes, agent_mode, run_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+      .bind(sessionId, 'assistant', content || '', reasoning || '', toolCallsJson || '[]', null, now, size, agentMode ? 1 : 0, rid || null).run();
+    await env.DB.prepare('UPDATE storage_stats SET total_bytes = total_bytes + ? WHERE id = 1').bind(size).run();
+    const newId = ins && ins.meta ? ins.meta.last_row_id : 0;
+    if (rid && newId) {
+      try { await env.DB.prepare('UPDATE agent_runs SET message_id = ?, updated_at = ? WHERE id = ?').bind(newId, now, rid).run(); } catch (e) {}
+    }
+    await purgeIfNeeded(env);
+    return newId || 0;
+  } catch (e) {
+    // 老库没跑过迁移、或唯一索引撞车：退回原来的纯插入，绝不能因为幂等把回复弄丢
+    console.log('[insert] idempotent path failed, fallback:', (e && e.message) || e);
+    await env.DB.batch([
+      env.DB.prepare(`INSERT INTO messages (session_id, role, content, reasoning_content, tool_calls, image_data, created_at, size_bytes, agent_mode) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+        .bind(sessionId, 'assistant', content || '', reasoning || '', toolCallsJson || '[]', null, now, size, agentMode ? 1 : 0),
+      env.DB.prepare(`UPDATE storage_stats SET total_bytes = total_bytes + ? WHERE id = 1`).bind(size)
+    ]);
+    await purgeIfNeeded(env);
+    return 0;
+  }
 }
 async function insertMessage(env, sessionId, role, content, imageDataJson) {
   const size = textBytes(content) + (imageDataJson ? textBytes(imageDataJson) : 0);
