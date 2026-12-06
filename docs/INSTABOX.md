@@ -21,7 +21,7 @@ Agent 的 `shell`、`read_file`、`write_file`、`computer`、`take_screenshot` 
 1. **API Key**：登录 InstaBox 面板，在 API Keys / Secrets 里创建（`ibk_...`）。
 2. **Machine ID**：机器列表里那台机器，或者登录进去看 `~/MACHINE.md` 第一张表里的 `Machine ID`（`m_...`）。
 
-拿到之后不用碰环境变量，直接去 YAONET 网页：登录 → 左侧「账户」→「自己的 InstaBox」→ 填 Key 和机器 ID → 保存，立即生效，不用重新部署。
+拿到之后去 YAONET 网页：登录 → 左侧「账户」→「自己的 InstaBox」→ 填 Key 和机器 ID → 保存，立即生效。
 
 **一人一台，各填各的**：每个用户在页面里存自己的凭据（AES-GCM 加密进 `users` 表），A 的机器 B 用不了。管理员也一样，得给自己填一份。没填的人点 Agent 会被直接提示去填。
 

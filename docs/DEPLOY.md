@@ -38,10 +38,7 @@ wrangler secret put LOGIN_PASSWORD
 wrangler secret put DIAG_TOKEN          # 可选
 ```
 
-Agent 沙箱**不需要任何环境变量**，凭据由每个用户在网页「账户 → 自己的 InstaBox」里填，见 [INSTABOX.md](INSTABOX.md)。
-
-```bash
-```
+Agent 沙箱的凭据由每个用户在网页「账户 → 自己的 InstaBox」里填，见 [INSTABOX.md](INSTABOX.md)。
 
 ```bash
 wrangler deploy

@@ -149,8 +149,6 @@ wrangler secret put AUTH_SECRET      # openssl rand -hex 32
 wrangler secret put LOGIN_PASSWORD   # 首个管理员的密码
 ```
 
-用 Agent 不需要在这里加任何东西——沙箱凭据在网页「账户」里填，见第 5 步。
-
 然后部署：
 
 ```bash
@@ -176,14 +174,16 @@ wrangler pages deploy . --project-name yaoai --branch main
 
 ### 第 5 步（可选）：准备沙箱
 
-Agent 的所有执行动作都发生在 InstaBox 沙箱里，**一人一台，凭据不写环境变量**。
+Agent 的所有执行动作都发生在 InstaBox 沙箱里，**一人一台，各用自己的凭据**。
 
 ```bash
 # 把 box/ 目录传到沙箱，然后在沙箱里执行
 bash box/bootstrap.sh
 ```
 
-装好之后回到网页：登录 → 左侧「账户」→「自己的 InstaBox」→ 填 API Key（`ibk_...`）和机器 ID（`m_xxxx`，在面板机器列表或沙箱的 `~/MACHINE.md` 里）→ 保存即生效。管理员也一样，得给自己填一份。
+装好之后回到网页：登录 → 左侧「账户」→「自己的 InstaBox」→ 填 API Key（`ibk_...`）和机器 ID（`m_xxxx`，在面板机器列表或沙箱的 `~/MACHINE.md` 里）→ 保存即生效。
+
+这份凭据跟着账号走：AES-GCM 加密后存进 `users` 表，只认填它的那个人。管理员也一样，得给自己填一份。
 
 在沙箱里跑一次自检，五项全过就说明执行环境可用：
 
@@ -195,7 +195,7 @@ bash box/verify.sh
 
 ## 环境变量
 
-五组。**打 ★ 的不填跑不起来**，其余按需。
+共六节：前四节是环境变量，第五节是绑定，最后一节是不用管的东西。**打 ★ 的不填跑不起来**，其余按需。
 
 ### 一、模型
 
@@ -226,20 +226,14 @@ bash box/verify.sh
 | `RESUME_BASE_URL` | 用长任务则 ★ | 续跑回调自己的地址，结尾不带斜杠 | `https://ai.example.com` |
 | `RESUME_TOKEN` | | 续跑内部令牌，不填回落到 `AUTH_SECRET` | 随机串 |
 
-### 四、Agent 沙箱：没有环境变量
-
-沙箱凭据**不走环境变量**。`INSTABOX_API_KEY`、`INSTABOX_MACHINE_ID`、`INSTABOX_LEASE`、`INSTABOX_LEASE_TTL` 这四个名字已经从代码里彻底移除，配了也不读。
-
-每个用户（包括管理员）自己在「账户 → 自己的 InstaBox」里填 Key 和机器 ID，AES-GCM 加密后存 `users` 表。没填的人点 Agent 会被直接提示去填，不会偷偷跑别人的机器。
-
-### 五、联网搜索（可选）
+### 四、联网搜索（可选）
 
 | 变量 | 必填 | 说明 |
 | --- | --- | --- |
 | `ANYSEARCH_KEY` | | 不填也能搜，走 Firecrawl / Bing 兜底链路，只是稳定性差 |
 | `ANYSEARCH_API_KEY` | | 历史兼容名，两者填一个即可 |
 
-### 六、绑定（不是变量，但必须写在 `wrangler.toml`）
+### 五、绑定（不是变量，但必须写在 `wrangler.toml`）
 
 | 绑定 | 类型 | 说明 |
 | --- | --- | --- |
@@ -249,7 +243,7 @@ bash box/verify.sh
 
 Workflow 不配也能聊天，只是 Agent 跑到需要等待/续跑那一步会失败。
 
-### 七、不用配的
+### 六、不用配的
 
 - **语音朗读**：内置 Edge TTS，失败回退 Google，不需要任何 key。
 - **前端接口地址**：前后端同域，前端只请求 `/api/*`，没有 `API_URL` 这种变量。
@@ -294,12 +288,12 @@ Workflow 不配也能聊天，只是 Agent 跑到需要等待/续跑那一步会
 
 `AUTH_SECRET` 一换，已保存的用户 Key 全部解不开（页面显示「已配置」但实际无效），需要用户重填。
 
-凭据有三个来源，面板上会直接写出来，不用猜：
+面板上会直接写出当前用的是哪份凭据：
 
 | 面板显示 | 含义 |
 | --- | --- |
-| （当前：`…abcd` · `m_xxx`，你自己的） | 这个人自己填的，走他自己的额度/机器 |
-| 什么都不显示 | 都没配，需要他自己填 |
+| （当前：`…abcd` · `m_xxx`） | 这个人填的，请求/工具都走他自己的上游和机器 |
+| （还没填，Agent 模式用不了） | 模型 Key 或沙箱凭据缺失，需要他自己补 |
 
 ## 部署后自检
 
@@ -336,7 +330,7 @@ curl -s -H "x-diag-token: $DIAG_TOKEN" https://ai.example.com/api/diag/prompt
 当前是 `closed` 模式。管理员在设置里切 `approval` 或 `open`，或者发一个邀请码。
 
 **Agent 一直提示要绑定 InstaBox**
-这个人还没在「账户 → 自己的 InstaBox」里填 Keys。沙箱不走环境变量，管理员也一样要自己填一份。
+这个人还没在「账户 → 自己的 InstaBox」里填 Key 和机器 ID。管理员也一样，得给自己填一份。
 
 **Agent 报「未找到机器」**
 账户里填的机器 ID 错了。注意是 `m_...` 的机器 id，不是机器名称。
