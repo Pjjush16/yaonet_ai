@@ -4,7 +4,7 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
 <title>YAONET</title>
-<meta name="yaonet-build" content="2026-12-06-0926">
+<meta name="yaonet-build" content="2026-12-06-0945">
 <link rel="icon" href="/favicon.ico" sizes="any">
 <link rel="apple-touch-icon" href="/apple-touch-icon.png">
 <link href="https://fonts.googleapis.com/css2?family=Manrope:wght@400;500;600;700;800&display=swap" rel="stylesheet">
@@ -2613,6 +2613,8 @@ async function runStream(aiIdx, searchEnabled, agentMode) {
   abortCtrl = new AbortController();
 
   let acc = '';
+  let handoffLikely = false;   // 出现了让出/托管等待事件，这段流可能不是最终结果
+  let abortedByUser = false;   // 用户点了停止：任务可能还在后台跑，但不能自动接回来
   let paintedLen = 0;          // 上一次已经画出来的字符数，用来只动画新增的那一截
   let currentReasoningBlock = null;
   let paintScheduled = false;
@@ -2683,7 +2685,11 @@ async function runStream(aiIdx, searchEnabled, agentMode) {
             lastEventAt = Date.now();
             if (streaming) scheduleWaitPrompt(45000);
 
-            if (o.error === 'client_offline') throw new Error('client_offline');
+            // 让出 invocation（yield）或交给 Workflow 计时（durableWait）时，这段流可能随时断在半路。
+      // 真跑到 done 会把它复位，只有“没有 done 就断流”才判定为被接管。
+      if (o.yield || o.durableWait) handoffLikely = true;
+      if (o.done) handoffLikely = false;
+      if (o.error === 'client_offline') throw new Error('client_offline');
 
             if (o.reasoning) {
               if (agentStyle) {
@@ -2886,6 +2892,7 @@ async function runStream(aiIdx, searchEnabled, agentMode) {
     clearWaitPrompt();
     setGeneratingState(false);
     if (e.name === 'AbortError' || e.message === 'client_offline') {
+      if (e.name === 'AbortError') abortedByUser = true;
       if (e.message === 'client_offline') {
         agentModal.classList.add('show');
         aiWrap.remove();
@@ -2908,12 +2915,23 @@ async function runStream(aiIdx, searchEnabled, agentMode) {
     loadSessions();
     abortCtrl = null;
     safeScrollToBottom();
-    // 先不管服务端有没有落库，把这一轮原样写进本地缓存（落库失败也不丢）
-    const sidAfter = currentSessionId;
-    const snapAfter = currentMessages.slice();
-    cacheCurrentMessages(sidAfter, snapAfter).catch(() => {});
-    // 落库有几秒延迟，稍后再静默对齐一次，用服务端版本替换本地临时版本
-    setTimeout(() => { if (sidAfter && !streaming) syncSessionCache(sidAfter).catch(() => {}); }, 1500);
+    if (handoffLikely && !abortedByUser) {
+      // 这一段只是 invocation 让出，任务没结束。半截快照绝不能定稿，
+      // 否则续跑会另起一条消息，界面上就变成“共3步”“共4步”两条 AI 回复。
+      const m = currentMessages[aiIdx];
+      if (m && m.role === 'assistant') currentMessages.splice(aiIdx, 1);
+      messagesList.querySelectorAll(`.msg-ai[data-idx="${aiIdx}"]`).forEach(n => n.remove());
+      const sidYield = currentSessionId;
+      resumeRunId = null;
+      setTimeout(() => { if (sidYield && !streaming) resumeAgentRun(sidYield).catch(() => {}); }, 400);
+    } else {
+      // 先不管服务端有没有落库，把这一轮原样写进本地缓存（落库失败也不丢）
+      const sidAfter = currentSessionId;
+      const snapAfter = currentMessages.slice();
+      cacheCurrentMessages(sidAfter, snapAfter).catch(() => {});
+      // 落库有几秒延迟，稍后再静默对齐一次，用服务端版本替换本地临时版本
+      setTimeout(() => { if (sidAfter && !streaming) syncSessionCache(sidAfter).catch(() => {}); }, 1500);
+    }
   }
 }
 
@@ -2967,9 +2985,21 @@ function sealPendingTools(arr) {
   return changed;
 }
 
+let resumeBusy = false;
 async function resumeAgentRun(sessionId) {
   if (!sessionId || sessionId !== currentSessionId) return;
-  if (streaming || resumeRunId) return;
+  // resumeBusy 堵住“同一 tick 里两处一起进来”：第一处还在 await 拉 run，第二处看到
+  // resumeRunId 仍为空就会再补一条占位，界面上立刻多出一个 AI 气泡。
+  if (streaming || resumeRunId || resumeBusy) return;
+  resumeBusy = true;
+  try {
+    await resumeAgentRunInner(sessionId);
+  } finally {
+    resumeBusy = false;
+  }
+}
+
+async function resumeAgentRunInner(sessionId) {
 
   let run = null;
   try {
