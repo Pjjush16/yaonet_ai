@@ -1073,7 +1073,7 @@ export default {
     if (path === '/api/agent/shot' && request.method === 'GET') return withAuth(request, env, handleAgentShot);
     if (path === '/api/agent/run' && request.method === 'GET') return withAuth(request, env, handleAgentRunInfo);
     if (path === '/api/version' && request.method === 'GET') {
-      return json({ build: '2026-12-06-1445' });
+      return json({ build: '2026-12-06-1450' });
     }
     if (path === '/api/models' && request.method === 'GET') return handleModels(request, env);
     if (path === '/api/diag/tools' && request.method === 'GET') return handleDiagTools(request, env);
@@ -4609,40 +4609,58 @@ async function syncStorageStat(env) {
 
 // 按“最久没有新消息的会话”整条淘汰，而不是抽掉中间某条消息——
 // 单条裁剪会把会话拦腰截断：用户点开看到的是没头没尾的回答，模型也失去上下文。
-let shotsTableReady = false;
-async function ensureShotsTable(env) {
-  if (shotsTableReady) return;
-  await env.DB.prepare(`CREATE TABLE IF NOT EXISTS agent_shots (
-    id TEXT PRIMARY KEY, run_id TEXT, mime TEXT, bytes INTEGER, width INTEGER, height INTEGER, data TEXT, created_at INTEGER)`).run();
-  shotsTableReady = true;
-}
+// —— 截图中转：不写 D1、不写 DO、不写 KV ——
+// 图片只活在「Worker 进程内存 + 边缘缓存」里，5 分钟自动过期。
+// 跨机房 / 实例重启就拿不到，前端直接显示占位——能传就传，不能传当没有。
 const SHOT_TTL_MS = 5 * 60 * 1000;
+const SHOT_MAX = 1600000;
+const SHOT_CACHE_BASE = 'https://shot.yaonet.internal/';
+const shotMem = new Map();   // isolate 内存，最快的一档
+
+function shotKey(id) { return new Request(SHOT_CACHE_BASE + id); }
+
 async function putShot(env, runId, mime, data, bytes, width, height) {
+  const s = String(data || '');
+  if (!s || s.length > SHOT_MAX) return '';
   try {
-    // 单行太大 D1 会拒写，直接放弃这张图，前端显示占位
-    if (String(data || '').length > 1600000) return '';
-    await ensureShotsTable(env);
     const id = 'sh_' + Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
-    await env.DB.prepare('INSERT INTO agent_shots (id, run_id, mime, bytes, width, height, data, created_at) VALUES (?,?,?,?,?,?,?,?)')
-      .bind(id, runId || '', mime || 'image/png', Number(bytes) || 0, Number(width) || 0, Number(height) || 0, String(data || ''), Date.now()).run();
-    // 顺手清掉没被取走的（前端关页面、断线）
-    await env.DB.prepare('DELETE FROM agent_shots WHERE created_at < ?').bind(Date.now() - SHOT_TTL_MS).run();
+    const body = JSON.stringify({
+      id, mime: mime || 'image/png', data: s,
+      bytes: Number(bytes) || s.length, width: Number(width) || 0, height: Number(height) || 0, at: Date.now(),
+    });
+    shotMem.set(id, body);
+    // 内存里只留最近 12 张，超了丢最旧的（正常前端几秒内就取走）
+    while (shotMem.size > 12) shotMem.delete(shotMem.keys().next().value);
+    try {
+      await caches.default.put(shotKey(id), new Response(body, {
+        headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'max-age=300' },
+      }));
+    } catch (e) { /* 缓存不可用就只靠内存 */ }
     return id;
   } catch (e) {
     console.log('[shot] put failed:', (e && e.message) || e);
     return '';
   }
 }
+
 async function takeShot(env, id) {
+  const mem = shotMem.get(id);
+  if (mem) {
+    shotMem.delete(id);
+    try { await caches.default.delete(shotKey(id)); } catch (e) {}
+    try { return JSON.parse(mem); } catch (e) { return null; }
+  }
   try {
-    await ensureShotsTable(env);
-    const row = await env.DB.prepare('SELECT mime, bytes, width, height, data, created_at FROM agent_shots WHERE id = ?').bind(id).first();
-    if (!row) return null;
-    await env.DB.prepare('DELETE FROM agent_shots WHERE id = ?').bind(id).run();
-    if (Number(row.created_at) < Date.now() - SHOT_TTL_MS) return null;
+    const r = await caches.default.match(shotKey(id));
+    if (!r) return null;
+    const text = await r.text();
+    try { await caches.default.delete(shotKey(id)); } catch (e) {}
+    const row = JSON.parse(text);
+    if (Number(row.at) && Date.now() - Number(row.at) > SHOT_TTL_MS) return null;
     return row;
   } catch (e) { return null; }
 }
+
 async function handleAgentShot(request, env, auth) {
   const id = String(new URL(request.url).searchParams.get('id') || '');
   if (!id.startsWith('sh_')) return json({ error: 'missing id' }, 400, request, env);
@@ -4656,7 +4674,6 @@ async function pruneOldEvents(env, retentionMs) {
   const now = Date.now();
   if (now - lastEventAgeAt < 10 * 60 * 1000) return 0;
   lastEventAgeAt = now;
-  try { await env.DB.prepare('DELETE FROM agent_shots WHERE created_at < ?').bind(now - SHOT_TTL_MS).run(); } catch (e) {}
   try {
     const r = await env.DB.prepare('DELETE FROM agent_events WHERE rowid IN (SELECT rowid FROM agent_events WHERE created_at < ? LIMIT 3000)')
       .bind(now - (retentionMs || EVENT_RETENTION_MS)).run();
