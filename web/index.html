@@ -4,7 +4,7 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover, interactive-widget=resizes-content">
 <title>YAONET</title>
-<meta name="yaonet-build" content="2026-12-06-1365">
+<meta name="yaonet-build" content="2026-12-06-1370">
 <link rel="icon" href="/favicon.ico" sizes="any">
 <link rel="apple-touch-icon" href="/apple-touch-icon.png">
 <link href="https://fonts.googleapis.com/css2?family=Manrope:wght@400;500;600;700;800&display=swap" rel="stylesheet">
@@ -77,6 +77,16 @@
   .welcome-logo{width:52px;height:52px;background:var(--accent);color:var(--bg);border-radius:14px;display:grid;place-items:center;font-size:1.5rem;font-weight:800;margin-bottom:22px;box-shadow:0 4px 16px rgba(45,90,74,.18)}
   .welcome-title{font-size:clamp(1.35rem, 3.2vw, 1.75rem);font-weight:700;color:var(--text);margin-bottom:12px;line-height:1.35;letter-spacing:-.01em}
   .welcome-subtitle{font-size:.92rem;color:var(--text-3);line-height:1.75;max-width:440px}
+  /* 本地部署入口：一个安静的小胶囊，只在需要的时候显眼 */
+  .deploy-link{display:inline-flex;align-items:center;gap:7px;margin-top:26px;padding:7px 14px;border-radius:999px;
+    font-size:.78rem;color:var(--text-3);border:1px solid var(--border);text-decoration:none;background:transparent;
+    transition:color .18s var(--ease-out),border-color .18s var(--ease-out),background .18s var(--ease-out),transform .12s var(--ease-out);
+    -webkit-tap-highlight-color:transparent}
+  .deploy-link svg{width:14px;height:14px;flex:0 0 auto;opacity:.85}
+  .deploy-link .dl-sub{color:var(--text-3);opacity:.65;font-size:.72rem}
+  .deploy-link:hover{color:var(--text);border-color:var(--text-3);background:var(--surface)}
+  .deploy-link:active{transform:scale(.97)}
+  @media (hover:hover){.deploy-link:hover svg{opacity:1}}
 
   /* 消息区 */
   .messages{width:100%;max-width:768px;margin:0 auto;padding:24px 20px 0;}
@@ -634,6 +644,11 @@
         <div class="welcome-logo">Y</div>
         <h1 class="welcome-title">我是 YAONET，很高兴见到你！</h1>
         <p class="welcome-subtitle">我可以帮你写代码、分析问题、写作各种创意内容，<br>请把你的任务交给我吧~</p>
+        <a class="deploy-link" href="https://github.com/Pjjush16/yaonet_ai" target="_blank" rel="noopener noreferrer"
+           title="在 GitHub 查看源码，自己部署一份">
+          <svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8z"/></svg>
+          <span>本地部署</span><span class="dl-sub">AGPL-3.0</span>
+        </a>
       </section>
       <section class="messages" id="messagesView" hidden><div id="messagesList"></div></section>
     </div>
@@ -752,6 +767,11 @@
     <input id="loginPass" type="password" placeholder="密码" style="width:100%;padding:10px;margin-bottom:15px;border:1px solid var(--border);border-radius:8px;background:var(--bg);color:var(--text);outline:none">
     <button id="loginBtn" style="width:100%;padding:10px;background:var(--accent);color:var(--bg);border:none;border-radius:8px;font-weight:600;cursor:pointer">登录</button>
     <div id="loginErr" style="color:red;font-size:12px;text-align:center;margin-top:10px" hidden></div>
+    <a class="deploy-link" href="https://github.com/Pjjush16/yaonet_ai" target="_blank" rel="noopener noreferrer"
+       title="在 GitHub 查看源码，自己部署一份" style="margin:18px auto 0;display:flex;width:fit-content">
+      <svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true" style="width:14px;height:14px"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8z"/></svg>
+      <span>本地部署</span><span class="dl-sub">AGPL-3.0</span>
+    </a>
   </div>
 </div>
 
