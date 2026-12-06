@@ -4,7 +4,7 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
 <title>YAONET</title>
-<meta name="yaonet-build" content="2026-12-06-1150">
+<meta name="yaonet-build" content="2026-12-06-1210">
 <link rel="icon" href="/favicon.ico" sizes="any">
 <link rel="apple-touch-icon" href="/apple-touch-icon.png">
 <link href="https://fonts.googleapis.com/css2?family=Manrope:wght@400;500;600;700;800&display=swap" rel="stylesheet">
@@ -138,6 +138,8 @@
   .step-line:hover { color: var(--text); }
   .step-line:hover .sl-arrow { transform: translateX(1px); }
   .step-line.running .sl-text { color: var(--accent); }
+  /* 只要这一步还在执行就一直呼吸，工具返回结果（done/error）才停 */
+  .step-line.running { animation: breathe 1.8s ease-in-out infinite; }
   /* 外层步骤行不因失败而变红：红色只留在点开后的详情里，列表保持常态 */
   .step-line.error .sl-text { color: var(--text-2); }
   .step-line.think-line .sl-text { color: var(--text-3); }
@@ -162,6 +164,8 @@
   .block-step::before { content: ''; position: absolute; left: -19.5px; top: 6px; width: 7px; height: 7px; border-radius: 50%; background: var(--text-3); border: 2px solid var(--bg); }
   .block-step.reasoning::before { background: var(--text-3); }
   .block-step.tool.running::before { background: #3b82f6; animation: pulse 1.5s infinite; }
+  .block-step.tool.running { animation: breathe 1.8s ease-in-out infinite; }
+  .step-chip.running { animation: breathe 1.8s ease-in-out infinite; }
   .block-step.tool.done::before { background: #22c55e; }
   .block-step.tool.error::before { background: var(--danger); }
   @keyframes pulse { 0% { box-shadow: 0 0 0 0 rgba(59,130,246,.4); } 70% { box-shadow: 0 0 0 6px rgba(59,130,246,0); } 100% { box-shadow: 0 0 0 0 rgba(59,130,246,0); } }
@@ -331,6 +335,7 @@
   .step-row-icon { width: 18px; height: 18px; flex: 0 0 18px; border-radius: 50%; display: flex; align-items: center; justify-content: center; font-size: 11px; background: #dcfce7; color: #16a34a; }
   .step-row.error .step-row-icon { background: #fee2e2; color: #dc2626; }
   .step-row.running .step-row-icon { background: #dbeafe; color: #2563eb; }
+  .step-row.running { animation: breathe 1.8s ease-in-out infinite; }
   .step-row.think .step-row-icon { background: #f1f5f9; color: var(--text-2); }
   .step-row-text { flex: 1; min-width: 0; font-size: .92rem; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .step-row-preview { color: var(--text-3); font-size: .84em; margin-left: 7px; }
@@ -3484,10 +3489,46 @@ function showStepsDetail(steps, think, opts) {
     drawerBody.querySelectorAll('.code-box').forEach((b, i) => { if (boxes[i] != null) b.scrollTop = boxes[i]; });
   };
 
+  // 原地更新每条状态：重建 innerHTML 会让 running 的呼吸动画每 250ms 重头播，
+  // 看上去像抽搐。结构没变就只改 class / 文本。
+  const patchList = () => {
+    const entries = getEntries();
+    const rows = drawerBody.querySelectorAll('.step-row');
+    if (rows.length !== entries.length) return false;
+    let toolOrd = 0;
+    for (let i = 0; i < entries.length; i++) {
+      const e = entries[i], el = rows[i];
+      if (e.k === 'think') {
+        if (!el.classList.contains('think')) return false;
+        const brief = String(e.text || '').replace(/\s+/g, ' ').trim();
+        const preview = brief.length > 22 ? brief.slice(0, 22) + '…' : brief;
+        let pv = el.querySelector('.step-row-preview');
+        if (!pv && preview) {
+          pv = document.createElement('span'); pv.className = 'step-row-preview';
+          el.querySelector('.step-row-text').appendChild(pv);
+        }
+        if (pv && pv.textContent !== preview) pv.textContent = preview;
+        continue;
+      }
+      const b = e.block || {};
+      const st = b.status || 'done';
+      el.className = 'step-row ' + st;
+      el.dataset.i = String(toolOrd);
+      const iconEl = el.querySelector('.step-row-icon');
+      const ic = st === 'error' ? '!' : (st === 'running' ? '…' : (st === 'skipped' ? '–' : '✓'));
+      if (iconEl.textContent !== ic) iconEl.textContent = ic;
+      const txtEl = el.querySelector('.step-row-text');
+      const txt = stepTextOf(b) || ('第 ' + (toolOrd + 1) + ' 步');
+      if (txtEl.textContent !== txt) txtEl.textContent = txt;
+      toolOrd += 1;
+    }
+    return true;
+  };
+
   const renderList = (dir, silent) => {
     view.kind = 'list';
     if (silent) {
-      keepScroll(() => { drawerBody.innerHTML = listHtml(); bindRows(); });
+      if (!patchList()) keepScroll(() => { drawerBody.innerHTML = listHtml(); bindRows(); });
       return;
     }
     drawerTitle.textContent = '执行过程';
