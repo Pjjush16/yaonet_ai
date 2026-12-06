@@ -236,6 +236,8 @@ const STORAGE_SOFT = 340 * 1024 * 1024;
 const STORAGE_KEEP_MS = 24 * 60 * 60 * 1000;
 // 每人最多留这么多个会话，超了在建新会话时按最久未用淘汰
 const MAX_SESSIONS_PER_USER = 100;
+// 运行事件只是给前端回放步骤用的，72 小时后必然没有价值
+const EVENT_RETENTION_MS = 72 * 60 * 60 * 1000;
 const MAX_IMAGE_COUNT = 3;
 const TOKEN_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 const TTS_TOKEN_TTL_MS = 30 * 60 * 1000;
@@ -1037,6 +1039,7 @@ export default {
     if (path === '/api/admin/users/update' && request.method === 'POST') return requireAdmin(request, env, handleAdminUserUpdate);
     if (path === '/api/admin/storage' && request.method === 'GET') return requireAdmin(request, env, handleAdminStorage);
     if (path === '/api/admin/storage/prune' && request.method === 'POST') return requireAdmin(request, env, handleAdminStoragePrune);
+    if (path === '/api/admin/storage/events' && request.method === 'POST') return requireAdmin(request, env, handleAdminStorageEvents);
     if (path === '/api/diag/db' && request.method === 'GET') return handleDiagDb(request, env);
     if (path === '/api/chat/cancel' && request.method === 'POST') {
       return withAuth(request, env, async (req, env, auth) => {
@@ -1064,7 +1067,7 @@ export default {
     if (path === '/api/agent/status' && request.method === 'GET') return withAuth(request, env, handleAgentStatus);
     if (path === '/api/agent/run' && request.method === 'GET') return withAuth(request, env, handleAgentRunInfo);
     if (path === '/api/version' && request.method === 'GET') {
-      return json({ build: '2026-12-06-1430' });
+      return json({ build: '2026-12-06-1435' });
     }
     if (path === '/api/models' && request.method === 'GET') return handleModels(request, env);
     if (path === '/api/diag/tools' && request.method === 'GET') return handleDiagTools(request, env);
@@ -1729,6 +1732,7 @@ async function ensureUserSchema(env) {
     try { await env.DB.prepare(`ALTER TABLE messages ADD COLUMN ${col}`).run(); } catch (e) {}
   }
   await env.DB.prepare(`CREATE TABLE IF NOT EXISTS storage_stats (id INTEGER PRIMARY KEY, total_bytes INTEGER DEFAULT 0)`).run();
+  try { await env.DB.prepare('ALTER TABLE storage_stats ADD COLUMN event_bytes INTEGER DEFAULT 0').run(); } catch (e) {}
   await env.DB.prepare('INSERT OR IGNORE INTO storage_stats (id, total_bytes) VALUES (1, 0)').run();
   await env.DB.prepare('CREATE INDEX IF NOT EXISTS idx_messages_session ON messages (session_id, id)').run();
 
@@ -4177,18 +4181,47 @@ async function enforceSessionLimit(env, uid, keepId) {
   } catch (e) { console.log('[storage] session limit failed:', (e && e.message) || e); }
 }
 
+let lastBriefSyncAt = 0;
 async function storageBrief(env) {
+  // 账户面板和管理面板必须读同一个数。两处都以 storage_stats 为准，
+  // 这里最多每 2 分钟做一次真实 SUM（含 agent_events），避免每次打开面板都扫全表。
+  const now = Date.now();
+  if (now - lastBriefSyncAt > 2 * 60 * 1000) {
+    lastBriefSyncAt = now;
+    await syncStorageStat(env);
+  }
   try {
-    const row = await env.DB.prepare('SELECT total_bytes FROM storage_stats WHERE id = 1').first();
-    return { used: Number((row && row.total_bytes) || 0), cap: STORAGE_CAP };
-  } catch (e) { return { used: 0, cap: STORAGE_CAP }; }
+    const row = await env.DB.prepare('SELECT total_bytes, event_bytes FROM storage_stats WHERE id = 1').first();
+    const used = Number((row && row.total_bytes) || 0) + Number((row && row.event_bytes) || 0);
+    return { used, cap: STORAGE_CAP };
+  } catch (e) {
+    try {
+      const r2 = await env.DB.prepare('SELECT total_bytes FROM storage_stats WHERE id = 1').first();
+      return { used: Number((r2 && r2.total_bytes) || 0), cap: STORAGE_CAP };
+    } catch (e2) { return { used: 0, cap: STORAGE_CAP }; }
+  }
 }
 
 async function handleAdminStorage(request, env) {
+  await syncStorageStat(env);
+  lastBriefSyncAt = Date.now();
   const st = await dbStats(env);
-  const row = await env.DB.prepare('SELECT total_bytes FROM storage_stats WHERE id = 1').first().catch(() => null);
-  st.counter = Number((row && row.total_bytes) || 0);
   return json(st, 200, request, env);
+}
+
+async function handleAdminStorageEvents(request, env) {
+  let body = {};
+  try { body = await request.json(); } catch (e) {}
+  const hours = Math.max(0, Math.min(720, Number((body && body.hours) || 24)));
+  const before = await dbStats(env);
+  let removed = 0;
+  try {
+    const r = await env.DB.prepare('DELETE FROM agent_events WHERE created_at < ?')
+      .bind(Date.now() - hours * 60 * 60 * 1000).run();
+    removed = (r && r.meta && r.meta.changes) || 0;
+  } catch (e) {}
+  await syncStorageStat(env);
+  return json({ removed, before, after: await dbStats(env) }, 200, request, env);
 }
 
 async function handleAdminStoragePrune(request, env) {
@@ -4505,29 +4538,48 @@ async function dropSessionData(env, sessionId) {
 
 async function syncStorageStat(env) {
   try {
+    await env.DB.prepare(`UPDATE storage_stats SET
+        total_bytes = (SELECT COALESCE(SUM(size_bytes),0) FROM messages),
+        event_bytes = (SELECT COALESCE(SUM(LENGTH(data)),0) FROM agent_events)
+      WHERE id = 1`).run();
+    return;
+  } catch (e) {}
+  try {
     await env.DB.prepare('UPDATE storage_stats SET total_bytes = (SELECT COALESCE(SUM(size_bytes),0) FROM messages) WHERE id = 1').run();
   } catch (e) {}
 }
 
 // 按“最久没有新消息的会话”整条淘汰，而不是抽掉中间某条消息——
 // 单条裁剪会把会话拦腰截断：用户点开看到的是没头没尾的回答，模型也失去上下文。
+let lastEventAgeAt = 0;
+async function pruneOldEvents(env, retentionMs) {
+  const now = Date.now();
+  if (now - lastEventAgeAt < 10 * 60 * 1000) return 0;
+  lastEventAgeAt = now;
+  try {
+    const r = await env.DB.prepare('DELETE FROM agent_events WHERE rowid IN (SELECT rowid FROM agent_events WHERE created_at < ? LIMIT 3000)')
+      .bind(now - (retentionMs || EVENT_RETENTION_MS)).run();
+    const n = (r && r.meta && r.meta.changes) || 0;
+    if (n) await syncStorageStat(env);
+    return n;
+  } catch (e) { return 0; }
+}
 let lastExactCheckAt = 0;
 async function purgeIfNeeded(env, force, protectId) {
+  // 事件老化跟容量无关：哪怕库还很空，72 小时前的事件也该清掉
+  await pruneOldEvents(env);
   // total_bytes 只统计 messages，agent_events 不在里面。所以每半小时无论如何做一次精确统计，
   // 否则「消息不多、事件爆了」这种情况永远触发不到清理。
   const nowTs = Date.now();
   const needExact = !!force || nowTs - lastExactCheckAt > 30 * 60 * 1000;
   if (!needExact) {
     let fast = null;
-    try { fast = await env.DB.prepare('SELECT total_bytes FROM storage_stats WHERE id = 1').first(); } catch (e) {}
-    if (Number((fast && fast.total_bytes) || 0) <= STORAGE_SOFT) return null;
+    try { fast = await env.DB.prepare('SELECT total_bytes, event_bytes FROM storage_stats WHERE id = 1').first(); } catch (e) {}
+    const fastSum = Number((fast && fast.total_bytes) || 0) + Number((fast && fast.event_bytes) || 0);
+    if (fastSum <= STORAGE_SOFT) return null;
   }
   lastExactCheckAt = nowTs;
-  // 事件流只是续跑和回放用的，跑完就没价值了：7 天前的一次清一批
-  try {
-    await env.DB.prepare('DELETE FROM agent_events WHERE rowid IN (SELECT rowid FROM agent_events WHERE created_at < ? LIMIT 2000)')
-      .bind(nowTs - 7 * 24 * 60 * 60 * 1000).run();
-  } catch (e) {}
+  await pruneOldEvents(env);
   let st = await dbStats(env);
   if (!force && st.bytes <= STORAGE_CAP) return st;
   let bytes = st.bytes;

@@ -4,7 +4,7 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover, interactive-widget=resizes-content">
 <title>YAONET</title>
-<meta name="yaonet-build" content="2026-12-06-1430">
+<meta name="yaonet-build" content="2026-12-06-1435">
 <link rel="icon" href="/favicon.ico" sizes="any">
 <link rel="apple-touch-icon" href="/apple-touch-icon.png">
 <link href="https://fonts.googleapis.com/css2?family=Manrope:wght@400;500;600;700;800&display=swap" rel="stylesheet">
@@ -1631,8 +1631,9 @@ function storageCard(st) {
         消息 ${fmtBytes(st.message_bytes)} · 运行事件 ${fmtBytes(st.event_bytes)}<br>
         ${fmtNum(st.messages)} 条消息 · ${fmtNum(st.events)} 条事件 · ${fmtNum(st.sessions)} 个会话
       </div>
-      <div style="display:flex;align-items:center;gap:10px;margin-top:10px">
-        <button id="adminPrune" style="${panelBtn}">立即清理到 ${fmtBytes(target)}</button>
+      <div style="display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin-top:10px">
+        <button id="adminPrune" style="${panelBtn}">清理到 ${fmtBytes(target)}</button>
+        <button id="adminCleanEvents" style="${panelBtn}">删 24h 前的事件</button>
         <span id="adminPruneNote" style="font-size:11.5px;color:var(--muted)"></span>
       </div>
       <div style="font-size:11px;color:var(--muted);margin-top:8px;line-height:1.6">超过 ${fmtBytes(cap)} 时自动按「最久没有新消息的会话」整条淘汰，最近 24 小时动过的不动。</div>
@@ -1861,6 +1862,22 @@ async function openAdminPanel(opts) {
       const r = await api('/api/admin/storage/prune', { method: 'POST' });
       const j = await r.json();
       if (j && j.after) note = `已释放 ${fmtBytes(Math.max(0, (j.before ? j.before.bytes : 0) - j.after.bytes))}`;
+    } catch (e) { note = '清理失败'; }
+    await openAdminPanel({ silent: true });
+    const el = $('adminPruneNote');
+    if (el) el.textContent = note;
+  };
+
+  const evBtn = $('adminCleanEvents');
+  if (evBtn) evBtn.onclick = async () => {
+    if (evBtn.dataset.busy) return;
+    evBtn.dataset.busy = '1';
+    evBtn.textContent = '清理中…';
+    let note = '';
+    try {
+      const r = await api('/api/admin/storage/events', { method: 'POST', body: JSON.stringify({ hours: 24 }) });
+      const j = await r.json();
+      if (j && typeof j.removed === 'number') note = `删了 ${fmtNum(j.removed)} 条，释放 ${fmtBytes(Math.max(0, (j.before ? j.before.event_bytes : 0) - j.after.event_bytes))}`;
     } catch (e) { note = '清理失败'; }
     await openAdminPanel({ silent: true });
     const el = $('adminPruneNote');
