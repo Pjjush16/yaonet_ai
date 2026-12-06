@@ -2,9 +2,9 @@
 <html lang="zh-CN">
 <head>
 <meta charset="UTF-8">
-<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover, interactive-widget=resizes-content">
 <title>YAONET</title>
-<meta name="yaonet-build" content="2026-12-06-1360">
+<meta name="yaonet-build" content="2026-12-06-1365">
 <link rel="icon" href="/favicon.ico" sizes="any">
 <link rel="apple-touch-icon" href="/apple-touch-icon.png">
 <link href="https://fonts.googleapis.com/css2?family=Manrope:wght@400;500;600;700;800&display=swap" rel="stylesheet">
@@ -36,7 +36,9 @@
   body{font-family:'Manrope',system-ui,sans-serif;background:var(--bg);color:var(--text);line-height:1.6;overflow:hidden}
   a{text-decoration:none;color:inherit} button{font:inherit;color:inherit;cursor:pointer}
   input,textarea{font:inherit;color:inherit}
-  .app{display:flex;height:100vh;height:100dvh;overflow:hidden}
+  /* 软键盘弹出时 100vh/100dvh 都不跟着变（Android 的键盘是覆盖层），
+     所以高度优先用 JS 按 visualViewport 实时算出来的 --app-h */
+  .app{display:flex;height:100vh;height:100dvh;height:var(--app-h,100dvh);overflow:hidden}
 
   /* 侧边栏 */
   .sidebar-backdrop{display:none;position:fixed;inset:0;background:rgba(0,0,0,.4);z-index:25;opacity:0;transition:opacity .2s}
@@ -743,7 +745,7 @@
 
 <div class="lightbox" id="lightbox" hidden></div>
 
-<div id="loginScreen" style="position:fixed;inset:0;display:flex;align-items:center;justify-content:center;background:var(--bg);z-index:100">
+<div id="loginScreen" style="position:fixed;left:0;right:0;top:0;height:var(--app-h,100vh);display:flex;align-items:center;justify-content:center;background:var(--bg);z-index:100">
   <div style="background:var(--surface);padding:30px;border-radius:16px;width:300px;border:1px solid var(--border)">
     <h2 style="text-align:center;margin-bottom:20px;font-weight:800">YAO<span style="color:var(--accent)">NET</span></h2>
     <input id="loginUser" placeholder="用户名" style="width:100%;padding:10px;margin-bottom:10px;border:1px solid var(--border);border-radius:8px;background:var(--bg);color:var(--text);outline:none">
@@ -780,6 +782,30 @@ let attachments = [];
 // 手动滚回去、滚到底 → 自动回到 idle；按钮的显隐只由这一处判断。
 let autoScroll = true;
 let programmaticScroll = false;
+
+// ---- 软键盘：把 .app 钉在真实可视高度上 ----
+// Android 的软键盘是覆盖层，弹出时布局视口不变，100vh / 100dvh 都还是旧高度，
+// 底部输入框就被压在键盘底下。visualViewport.height 才是真正能看见的那条边。
+(function watchViewport() {
+  const vv = window.visualViewport;
+  if (!vv) return;
+  let raf = 0;
+  let lastKb = 0;
+  const apply = () => {
+    raf = 0;
+    const h = Math.round(vv.height + (vv.offsetTop || 0));
+    document.documentElement.style.setProperty('--app-h', h + 'px');
+    const kb = Math.max(0, Math.round(window.innerHeight - h));
+    // 键盘刚弹开：本来就贴底的话重新贴一次，别让输入框悬在半空
+    if (kb > 120 && kb !== lastKb) setTimeout(() => { try { safeScrollToBottom(); } catch (e) {} }, 80);
+    lastKb = kb;
+  };
+  const schedule = () => { if (!raf) raf = requestAnimationFrame(apply); };
+  vv.addEventListener('resize', schedule);
+  vv.addEventListener('scroll', schedule);
+  window.addEventListener('orientationchange', () => setTimeout(apply, 300));
+  apply();
+})();
 const SCROLL_THRESHOLD = 12;
 // 历史翻页
 let olderHasMore = false;     // 服务端还有更早的消息
