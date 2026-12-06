@@ -4,7 +4,7 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
 <title>YAONET</title>
-<meta name="yaonet-build" content="2026-12-06-1325">
+<meta name="yaonet-build" content="2026-12-06-1340">
 <link rel="icon" href="/favicon.ico" sizes="any">
 <link rel="apple-touch-icon" href="/apple-touch-icon.png">
 <link href="https://fonts.googleapis.com/css2?family=Manrope:wght@400;500;600;700;800&display=swap" rel="stylesheet">
@@ -989,7 +989,11 @@ function dropOrphanAssistants(arr) {
     if (group.length === 1) {
       out.push(group[0]);
     } else {
-      const withText = group.filter(x => String(x.content || '').trim());
+      // 有正文，或者只有 blocks（思考/工具/分段正文）也算“有内容”。
+      // 只看 content 会把“续跑气泡还没拼出 content、但 blocks 已经画满”的那条当孤儿丢掉。
+      const hasBody = (x) => String(x.content || '').trim() ||
+        (Array.isArray(x.blocks) && x.blocks.some(b => b && (String((b.text) || '').trim() || b.type === 'tool')));
+      const withText = group.filter(hasBody);
       out.push(withText.length ? withText[withText.length - 1] : group[group.length - 1]);
     }
     i = j;
@@ -1022,8 +1026,12 @@ function mergeById(base, incoming) {
   const seen = new Set();
   [...(base || []), ...(incoming || [])].forEach(m => {
     if (!m || m.id) return;
-    const sig = (m.role || '') + '|' + String(m.content || '').trim();
-    if (!sig.trim() || landed.has(sig) || seen.has(sig)) return;
+    // 无 id 的本地消息：真正算“空”的只有既没正文、也没 blocks 的占位。
+    // 之前只认 content，续跑气泡在 blocks 里已经有整段正文、content 还是空的时候会被直接丢掉。
+    const hasBlocks = Array.isArray(m.blocks) && m.blocks.length > 0;
+    const sig = (m.role || '') + '|' + (String(m.content || '').trim() || (hasBlocks ? '__blocks__' : ''));
+    if (!String(m.content || '').trim() && !hasBlocks) return;
+    if (landed.has(sig) || seen.has(sig)) return;
     seen.add(sig);
     pend.push(m);
   });
@@ -1501,6 +1509,9 @@ document.addEventListener('visibilitychange', () => { if (!document.hidden) ensu
 
 async function selectSession(id) {
   stopBrowserSpeech();
+  // 点的就是当前这条正在续跑的会话：直接忽略。否则会把自己正在跑的流 abort 掉，
+  // 气泡里只剩一句“（已停止）”，看起来就是“内容莫名其妙没了”。
+  if (id && id === currentSessionId && streaming) return;
   if (streaming && abortCtrl) abortCtrl.abort();
   streaming = false;
   abortCtrl = null;
@@ -3268,6 +3279,47 @@ function sealPendingTools(arr) {
 }
 
 let resumeBusy = false;
+
+// 续跑结束时把「落库后的消息 id」认领到这条气泡上。后端 agent_runs 里一直存着 message_id，
+// 但前端从没用过：气泡永远没有 id，下一次 mergeById / dropOrphanAssistants 就可能把它当孤儿
+// 清掉，表现就是「任务刚跑完，内容凭空消失，得再进一次会话才回来」。
+async function adoptRunMessage(sessionId, msg) {
+  if (!msg) return msg;
+  try {
+    const res = await api('/api/agent/run?session_id=' + encodeURIComponent(sessionId));
+    const j = await res.json();
+    const mid = j && j.run && Number(j.run.message_id || 0);
+    if (mid && !msg.id) msg.id = mid;
+  } catch (e) {}
+  return msg;
+}
+
+// 兜底自愈：屏幕上这条气泡已经不在了（被合并/重绘吃掉），就地补回来，不等用户手动刷新。
+// 每条气泡只自愈一次——重建后 data-idx 可能因为消息增删变化，不设闸会反复重建。
+const resumeHealed = new WeakSet();
+async function ensureResumeVisible(sessionId, aiIdx, msg) {
+  if (!messagesList || sessionId !== currentSessionId) return;
+  if (!msg || resumeHealed.has(msg)) return;
+  if (!String(msg.content || '').trim() && !(Array.isArray(msg.blocks) && msg.blocks.length)) return;
+  const byIdx = messagesList.querySelector(`.msg-ai[data-idx="${aiIdx}"]`);
+  if (byIdx) return;
+  // idx 对不上但内容确实在屏幕上（前面的消息被插/删过）：也算活着
+  const probe = String(msg.content || '').trim().slice(0, 24);
+  const anyAi = messagesList.querySelectorAll('.msg-ai');
+  if (probe && Array.prototype.some.call(anyAi, el => (el.innerText || '').indexOf(probe) >= 0)) return;
+  if (!probe && anyAi.length && currentMessages.indexOf(msg) >= 0) return;
+  resumeHealed.add(msg);
+  if (currentMessages.indexOf(msg) < 0) {
+    // 数组里也没了：服务端/缓存里的真消息优先，占位副本垫底，别让这一轮回复彻底消失
+    await syncSessionCache(sessionId).catch(() => {});
+    let cached = null;
+    try { cached = await idbGetChat(sessionId); } catch (e) { cached = null; }
+    const merged = mergeById(cached && cached.msgs ? cached.msgs : [], currentMessages.concat([msg]));
+    currentMessages = dropOrphanAssistants(merged);
+  }
+  renderMessages();
+}
+
 async function resumeAgentRun(sessionId) {
   if (!sessionId || sessionId !== currentSessionId) return;
   // resumeBusy 堵住“同一 tick 里两处一起进来”：第一处还在 await 拉 run，第二处看到
@@ -3505,6 +3557,15 @@ async function resumeAgentRunInner(sessionId) {
     if (resumeDone) {
       cacheCurrentMessages(sessionId, currentMessages.slice()).catch(() => {});
       setTimeout(() => { if (!streaming) syncSessionCache(sessionId).catch(() => {}); }, 800);
+      // 收口：把后端 run.message_id 认领到这条气泡上；万一它已经被某次合并/重绘吃掉，
+      // 在这里自愈补回来——不用用户再去点一次会话或刷新页面。
+      adoptRunMessage(sessionId, msg).then(() => {
+        if (sessionId !== currentSessionId) return;
+        ensureResumeVisible(sessionId, aiIdx, msg);
+        // 完成之后的一小段窗口里，别的重绘（滚到底部触发翻页、缓存回填）仍可能把它覆盖掉，
+        // 再查一次；只有真丢了才重建，正常情况是零成本。
+        setTimeout(() => { if (sessionId === currentSessionId) ensureResumeVisible(sessionId, aiIdx, msg); }, 1500);
+      });
     }
     if (retry && sessionId === currentSessionId) {
       setTimeout(() => { if (!streaming) resumeAgentRun(sessionId).catch(() => {}); }, 1000);
