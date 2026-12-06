@@ -218,7 +218,7 @@ bash box/verify.sh
 | `AUTH_SECRET` | ★ | 签发 token 的 HMAC 密钥，同时用于加密用户自带 Key。**必须自己生成** | `openssl rand -hex 32` |
 | `LOGIN_USERNAME` | ★ | 首个管理员，写在 `[vars]`。**只在第一次启动时生效一次**，之后改这里不影响已有账号 | `yaoyao` |
 | `LOGIN_PASSWORD` | ★ | 首个管理员的密码，`wrangler secret put`。同样只在建库时生效 | — |
-| `DEFAULT_USER_QUOTA` | | 自助注册用户的默认月度 token 额度。`-1` 不限，`0` 不给 | `200000` |
+| `DEFAULT_USER_QUOTA` | | 自助注册用户的默认月度 token 额度。`-1` 不限，`0` 不给（等管理员手动分配），正数即上限。默认 200000 | `200000` |
 | `DIAG_TOKEN` | | `/api/diag/*` 的令牌，走 `x-diag-token` 头。**不配就等于关闭**，建议保持关闭 | `openssl rand -hex 16` |
 
 ### 三、Agent 沙箱
@@ -227,11 +227,16 @@ bash box/verify.sh
 | --- | --- | --- | --- |
 | `INSTABOX_API_KEY` | 用 Agent 则 ★ | [instabox.sh](https://instabox.sh) 面板创建 | `ib_...` |
 | `INSTABOX_MACHINE_ID` | 用 Agent 则 ★ | 机器 ID，不是机器名 | `m_xxxx` |
+| `INSTABOX_LEASE` | | 租约**名字**（不是时长），默认 `keepalive`。同一台机器上多个实例想各续各的才需要改 | `keepalive` |
 | `INSTABOX_LEASE_TTL` | | 租约时长（秒），留空用默认 | `1800` |
 | `RESUME_BASE_URL` | 用长任务则 ★ | 续跑回调自己的地址，结尾不带斜杠 | `https://ai.example.com` |
 | `RESUME_TOKEN` | | 续跑内部令牌，不填回落到 `AUTH_SECRET` | 随机串 |
 
 > 没有沙箱凭据也能开 Agent 模式，只是工具会失败，等于只会聊天。
+
+**平台默认 vs 自己的**：上面这两个变量是"平台共用的一台机器"。管理员登录后进「账户 → 自己的 InstaBox」，会看到一行「当前：平台默认 · `m_xxx`，来自环境变量」，旁边有个「接管到我的账户」——点一下就把这两个值搬进 `users` 表，从此以账户为准，环境变量只当兜底。普通用户看到的是「平台默认」，但读不到 key 尾号和机器 ID。
+
+这样一来不会出现"管理员明明在跑平台沙箱，页面上却是两个空框"的尴尬。
 
 ### 四、联网搜索（可选）
 
@@ -240,7 +245,17 @@ bash box/verify.sh
 | `ANYSEARCH_KEY` | | 不填也能搜，走 Firecrawl / Bing 兜底链路，只是稳定性差 |
 | `ANYSEARCH_API_KEY` | | 历史兼容名，两者填一个即可 |
 
-### 五、不用配的
+### 五、绑定（不是变量，但必须写在 `wrangler.toml`）
+
+| 绑定 | 类型 | 说明 |
+| --- | --- | --- |
+| `DB` | D1 | **名字写死了就是 `DB`**，改成别的代码直接报错 |
+| `WAIT_WORKFLOW` | Workflow | 对应 `agent-wait`，Agent 的持久等待用 |
+| `AGENT_WORKFLOW` | Workflow | 对应 `agent-run`，长任务续跑用 |
+
+Workflow 不配也能聊天，只是 Agent 跑到需要等待/续跑那一步会失败。
+
+### 六、不用配的
 
 - **语音朗读**：内置 Edge TTS，失败回退 Google，不需要任何 key。
 - **前端接口地址**：前后端同域，前端只请求 `/api/*`，没有 `API_URL` 这种变量。
@@ -284,6 +299,14 @@ bash box/verify.sh
 - 两把 Key 都用 **AES-GCM** 加密后落 D1，密钥由 `AUTH_SECRET` 派生；接口只回显后四位
 
 `AUTH_SECRET` 一换，已保存的用户 Key 全部解不开（页面显示「已配置」但实际无效），需要用户重填。
+
+凭据有三个来源，面板上会直接写出来，不用猜：
+
+| 面板显示 | 含义 |
+| --- | --- |
+| （当前：`…abcd` · `m_xxx`，你自己的） | 这个人自己填的，走他自己的额度/机器 |
+| （当前：平台默认 · `m_xxx`，来自环境变量） | 用的是 `[vars]` / secret 里的平台凭据；管理员可一键接管 |
+| 什么都不显示 | 都没配，需要他自己填 |
 
 ## 部署后自检
 

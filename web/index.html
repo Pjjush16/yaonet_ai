@@ -4,7 +4,7 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover, interactive-widget=resizes-content">
 <title>YAONET</title>
-<meta name="yaonet-build" content="2026-12-06-1395">
+<meta name="yaonet-build" content="2026-12-06-1400">
 <link rel="icon" href="/favicon.ico" sizes="any">
 <link rel="apple-touch-icon" href="/apple-touch-icon.png">
 <link href="https://fonts.googleapis.com/css2?family=Manrope:wght@400;500;600;700;800&display=swap" rel="stylesheet">
@@ -1631,6 +1631,19 @@ async function openAccountPanel(opts) {
   const used = Number(me.used || 0);
   const pct = quota > 0 ? Math.min(100, Math.round((used / quota) * 100)) : 0;
   const quotaText = quota < 0 ? '不限' : (quota === 0 ? '未分配' : `${fmtNum(used)} / ${fmtNum(quota)} token`);
+  // 凭据来源必须写清楚：管理员在跑平台沙箱时，页面上不能是“两个空框”
+  const aiSrc = (me.ai && me.ai.source) || (me.byok ? 'own' : 'none');
+  const ibSrc = (me.ib && me.ib.source) || (me.ib && me.ib.has ? 'own' : 'none');
+  const aiHint = aiSrc === 'own'
+    ? `（当前：${me.ai.tail || '已配置'}${me.ai.base ? ' · ' + me.ai.base : ''}，你自己的）`
+    : aiSrc === 'env'
+      ? `（当前：平台默认${me.ai.env_tail ? ' ' + me.ai.env_tail : ''}${me.ai.env_model ? ' · ' + me.ai.env_model : ''}）`
+      : '';
+  const ibHint = ibSrc === 'own'
+    ? `（当前：${(me.ib.tail || '已配置')}${me.ib.machine ? ' · ' + me.ib.machine : ''}，你自己的）`
+    : ibSrc === 'env'
+      ? `（当前：平台默认${me.ib.env_machine ? ' · ' + me.ib.env_machine : ''}，来自环境变量）`
+      : '';
   setPanelContent(`
     <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:14px">
       <div style="font-size:17px;font-weight:700">账户</div>
@@ -1644,7 +1657,7 @@ async function openAccountPanel(opts) {
 
     <div style="font-size:13px;font-weight:600;margin-bottom:8px">自己的模型 Key</div>
     <div style="font-size:12px;color:var(--muted);margin-bottom:8px;line-height:1.6">
-      填了就用你自己的额度，不占平台配额${me.byok ? `（当前：${me.ai && me.ai.tail || '已配置'}）` : ''}
+      填了就用你自己的额度，不占平台配额${aiHint}
     </div>
     <input id="accAiKey" type="password" placeholder="${me.byok ? '已设置，留空则不修改' : 'sk-…'}" style="${panelInput}">
     <input id="accAiBase" placeholder="Base URL（可选，如 https://api.openai.com/v1）" value="${me.ai && me.ai.base || ''}" style="${panelInput}">
@@ -1652,17 +1665,19 @@ async function openAccountPanel(opts) {
     <div style="display:flex;gap:8px;margin-bottom:18px">
       <button id="accSaveKey" style="${panelBtnMain}">保存</button>
       ${me.byok ? '<button id="accClearKey" style="' + panelBtn + '">清除</button>' : ''}
+      ${isAdmin && aiSrc === 'env' ? '<button id="accClaimAi" style="' + panelBtn + '">接管到我的账户</button>' : ''}
     </div>
 
     <div style="font-size:13px;font-weight:600;margin-bottom:8px">自己的 InstaBox</div>
     <div style="font-size:12px;color:var(--muted);margin-bottom:8px;line-height:1.6">
-      每个用户用自己那台机器，互不共享${me.ib && me.ib.has ? `（当前：${me.ib.tail || '已配置'}${me.ib.machine ? ' · ' + me.ib.machine : ''}）` : ''}
+      每个用户用自己那台机器，互不共享${ibHint}
     </div>
     <input id="accIbKey" type="password" placeholder="${me.ib && me.ib.has ? '已设置，留空则不修改' : 'InstaBox API Key'}" style="${panelInput}">
     <input id="accIbMachine" placeholder="机器 ID" value="${me.ib && me.ib.machine || ''}" style="${panelInput}">
     <div style="display:flex;gap:8px;margin-bottom:18px">
       <button id="accSaveIb" style="${panelBtnMain}">保存</button>
       ${me.ib && me.ib.has ? '<button id="accClearIb" style="' + panelBtn + '">清除</button>' : ''}
+      ${isAdmin && ibSrc === 'env' ? '<button id="accClaimIb" style="' + panelBtn + '">接管到我的账户</button>' : ''}
     </div>
     ${isAdmin ? '<button id="openAdmin" style="width:100%;' + panelBtn + '">管理员设置</button>' : ''}
   `);
@@ -1675,6 +1690,14 @@ async function openAccountPanel(opts) {
     if (!k && !body.ai_base && !body.ai_model) return;
     const r = await api('/api/me/keys', { method: 'POST', body: JSON.stringify(body) });
     if (r.ok) openAccountPanel({ silent: true }); else alert((await r.json()).error || '保存失败');
+  };
+  if ($('accClaimAi')) $('accClaimAi').onclick = async () => {
+    const r = await api('/api/me/keys', { method: 'POST', body: JSON.stringify({ claim_ai_from_env: true }) });
+    if (r.ok) openAccountPanel({ silent: true }); else alert((await r.json()).error || '接管失败');
+  };
+  if ($('accClaimIb')) $('accClaimIb').onclick = async () => {
+    const r = await api('/api/me/keys', { method: 'POST', body: JSON.stringify({ claim_ib_from_env: true }) });
+    if (r.ok) openAccountPanel({ silent: true }); else alert((await r.json()).error || '接管失败');
   };
   if ($('accClearKey')) $('accClearKey').onclick = async () => {
     const r = await api('/api/me/keys', { method: 'POST', body: JSON.stringify({ clear_ai: true }) });

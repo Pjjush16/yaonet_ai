@@ -2,16 +2,49 @@ name = "ai"
 main = "index.js"
 compatibility_date = "2026-11-21"
 
-# 部署前把这些改成你自己的值；不要把真实 id 和密钥提交进仓库
+# ============================================================
+# 部署前把这里改成你自己的值。
+# 密钥不要写进这个文件——用 wrangler secret put 存，见下面的清单。
+# ============================================================
+
 [vars]
-AI_BASE_URL = "https://integrate.api.nvidia.com/v1"
-AI_MODEL = "your-model-id"
+# ---- 模型（必填）----
+# 根地址，必须以 /v1 结尾。代码自己拼 /chat/completions，别填完整路径。
+AI_BASE_URL = "https://api.deepseek.com/v1"
+AI_MODEL = "deepseek-chat"
+
+# 可选：逗号分隔。填多个前端右上角才出现模型切换器。
+# AVAILABLE_MODELS = "model-a,model-b"
+# 可选：单次输出上限，默认 65535。
+# MAX_OUTPUT_TOKENS = "32768"
+
+# ---- 首个管理员（必填）----
+# 只在数据库第一次初始化时生效：它会被写成 users 表里的 admin，
+# 并把没有归属的历史会话认领过去。之后改这里不影响已有账号。
 LOGIN_USERNAME = "your-username"
-# Workflow 续跑时回调自己的站点根地址，末尾不要带斜杠
+# 对应的密码不放这里，用：wrangler secret put LOGIN_PASSWORD
+
+# ---- 多用户（可选）----
+# 自助注册用户的默认月度 token 额度。
+# -1 = 不限，0 = 不给额度（等管理员手动分配），正数 = 上限。默认 200000。
+# DEFAULT_USER_QUOTA = "200000"
+
+# ---- Workflow 续跑（用长任务则必填）----
+# 回调自己的站点根地址，结尾不要带斜杠。
 RESUME_BASE_URL = "https://ai.example.com"
+# RESUME_TOKEN 不填会自动回落到 AUTH_SECRET。
+
+# ---- Agent 沙箱（可选）----
+# 配了这里，所有人默认共用这台机器；想一人一台，让用户在「账户」里填自己的。
+# 管理员可以在「账户 → 自己的 InstaBox」点「接管到我的账户」，
+# 把这里的值搬进用户表，之后环境变量只当兜底。
+# INSTABOX_API_KEY = "ib_..."          # 更推荐：wrangler secret put INSTABOX_API_KEY
+# INSTABOX_MACHINE_ID = "m_xxxx"
+# INSTABOX_LEASE = "keepalive"          # 租约名，不是时长
+# INSTABOX_LEASE_TTL = "1800"           # 租约时长（秒）
 
 [[d1_databases]]
-binding = "DB"
+binding = "DB"                          # 代码里写死了 DB，别改名
 database_name = "ai-db"
 database_id = "<your-d1-database-id>"
 
@@ -25,3 +58,16 @@ class_name = "WaitWorkflow"
 name = "agent-run"
 binding = "AGENT_WORKFLOW"
 class_name = "AgentWorkflow"
+
+# ============================================================
+# 走 secret 的（不要写进 [vars]，别提交进 git）：
+#
+#   wrangler secret put AI_API_KEY          模型服务的 key
+#   wrangler secret put AUTH_SECRET         签发 token + 加密用户自带 Key，openssl rand -hex 32
+#   wrangler secret put LOGIN_PASSWORD      首个管理员的密码
+#   wrangler secret put INSTABOX_API_KEY    用 Agent 才需要
+#   wrangler secret put ANYSEARCH_KEY       可选，联网搜索更稳
+#   wrangler secret put DIAG_TOKEN          可选，不配就等于关闭 /api/diag/*
+#
+# 注意：AUTH_SECRET 一换，已保存的用户自带 Key 全部解不开，所有人要重新登录。
+# ============================================================

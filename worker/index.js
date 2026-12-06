@@ -1054,7 +1054,7 @@ export default {
     if (path === '/api/agent/status' && request.method === 'GET') return withAuth(request, env, handleAgentStatus);
     if (path === '/api/agent/run' && request.method === 'GET') return withAuth(request, env, handleAgentRunInfo);
     if (path === '/api/version' && request.method === 'GET') {
-      return json({ build: '2026-12-06-1395' });
+      return json({ build: '2026-12-06-1400' });
     }
     if (path === '/api/models' && request.method === 'GET') return handleModels(request, env);
     if (path === '/api/diag/tools' && request.method === 'GET') return handleDiagTools(request, env);
@@ -1647,7 +1647,7 @@ async function ensureInstaboxLease(env, trigger) {
 // 单账号时代只有 LOGIN_USERNAME / LOGIN_PASSWORD 两个环境变量，其实是个共享口令；
 // 现在改成查 users 表。密码走 PBKDF2-SHA256（WebCrypto 自带），存 pbkdf2$iter$salt$hash。
 let userSchemaReady = false;
-const DEFAULT_USER_QUOTA = 200000;      // 新用户默认月度 token 额度，0 = 不限
+const DEFAULT_USER_QUOTA = 200000;      // 新用户默认月度 token 额度；env.DEFAULT_USER_QUOTA 可覆盖。语义：-1 = 不限，0 = 不给额度，正数 = 上限
 
 function b64(buf) { return btoa(String.fromCharCode(...new Uint8Array(buf))); }
 function unb64(s) { return Uint8Array.from(atob(s), (c) => c.charCodeAt(0)); }
@@ -3774,6 +3774,14 @@ async function handleMe(request, env, auth) {
   const sameMonth = u.month_key === mk;
   const aiKey = await userOwnAiKey(env, u);
   const ibKey = u.ib_key ? await decryptSecret(env, u.ib_key) : '';
+  const isAdmin = u.role === 'admin';
+  // 凭据来源：own = 用户自己填的，env = 平台环境变量提供的默认，none = 都没有。
+  // 面板必须把这个说清楚，否则管理员明明在跑平台沙箱，页面上却是两个空框。
+  const envAi = String(env.AI_API_KEY || '').trim();
+  const envIb = String(env.INSTABOX_API_KEY || '').trim();
+  const envIbMachine = String(env.INSTABOX_MACHINE_ID || '').trim();
+  const aiSource = aiKey ? 'own' : (envAi ? 'env' : 'none');
+  const ibSource = ibKey ? 'own' : (envIb ? 'env' : 'none');
   return json({
     username: u.username, role: u.role, status: u.status,
     quota: Number(u.quota_tokens || 0),
@@ -3782,8 +3790,20 @@ async function handleMe(request, env, auth) {
     requests: sameMonth ? Number(u.month_requests || 0) : 0,
     month: mk,
     byok: !!aiKey,
-    ai: { has: !!aiKey, tail: tailOf(aiKey), base: u.ai_base || '', model: u.ai_model || '' },
-    ib: { has: !!ibKey, tail: tailOf(ibKey), machine: u.ib_machine || '' },
+    ai: {
+      has: !!aiKey, tail: tailOf(aiKey), base: u.ai_base || '', model: u.ai_model || '',
+      source: aiSource,
+      // 平台 key 的尾号只给管理员看，普通用户只需要知道“平台有提供”
+      env_tail: isAdmin && aiSource === 'env' ? tailOf(envAi) : '',
+      env_base: isAdmin && aiSource === 'env' ? String(env.AI_BASE_URL || '') : '',
+      env_model: isAdmin && aiSource === 'env' ? String(env.AI_MODEL || '') : '',
+    },
+    ib: {
+      has: !!ibKey, tail: tailOf(ibKey), machine: u.ib_machine || '',
+      source: ibSource,
+      env_tail: isAdmin && ibSource === 'env' ? tailOf(envIb) : '',
+      env_machine: isAdmin && ibSource === 'env' ? envIbMachine : '',
+    },
   }, 200, request, env);
 }
 
@@ -3793,16 +3813,38 @@ async function handleUpdateKeys(request, env, auth) {
   let body;
   try { body = await request.json(); } catch (e) { return json({ error: 'Invalid JSON' }, 400, request, env); }
 
+  // 管理员可以把平台环境变量里的凭据“接管”到自己账户：接管后以用户表为准，
+  // 环境变量退居兜底，页面上也不会再是两个空框。
+  const claimAi = body.claim_ai_from_env === true;
+  const claimIb = body.claim_ib_from_env === true;
+  if (claimAi || claimIb) {
+    const me = await currentUser(env, auth);
+    if (!me || me.role !== 'admin') return json({ error: '需要管理员权限' }, 403, request, env);
+  }
+
   const sets = [];
   const vals = [];
-  if (body.clear_ai === true) { sets.push("ai_key = ''"); }
+  if (claimAi) {
+    const k = String(env.AI_API_KEY || '').trim();
+    if (!k) return json({ error: '环境变量里没有 AI_API_KEY' }, 400, request, env);
+    sets.push('ai_key = ?'); vals.push(await encryptSecret(env, k));
+    if (env.AI_BASE_URL) { sets.push('ai_base = ?'); vals.push(String(env.AI_BASE_URL).trim()); }
+    if (env.AI_MODEL) { sets.push('ai_model = ?'); vals.push(String(env.AI_MODEL).trim()); }
+  } else if (body.clear_ai === true) { sets.push("ai_key = ''"); }
   else if (typeof body.ai_key === 'string' && body.ai_key.trim()) {
     sets.push('ai_key = ?'); vals.push(await encryptSecret(env, body.ai_key));
   }
-  if (typeof body.ai_base === 'string') { sets.push('ai_base = ?'); vals.push(body.ai_base.trim()); }
-  if (typeof body.ai_model === 'string') { sets.push('ai_model = ?'); vals.push(body.ai_model.trim()); }
+  if (!claimAi) {
+    if (typeof body.ai_base === 'string') { sets.push('ai_base = ?'); vals.push(body.ai_base.trim()); }
+    if (typeof body.ai_model === 'string') { sets.push('ai_model = ?'); vals.push(body.ai_model.trim()); }
+  }
 
-  if (body.clear_ib === true) { sets.push("ib_key = ''", "ib_machine = ''"); }
+  if (claimIb) {
+    const k = String(env.INSTABOX_API_KEY || '').trim();
+    if (!k) return json({ error: '环境变量里没有 INSTABOX_API_KEY' }, 400, request, env);
+    sets.push('ib_key = ?'); vals.push(await encryptSecret(env, k));
+    sets.push('ib_machine = ?'); vals.push(String(env.INSTABOX_MACHINE_ID || '').trim());
+  } else if (body.clear_ib === true) { sets.push("ib_key = ''", "ib_machine = ''"); }
   else {
     if (typeof body.ib_key === 'string' && body.ib_key.trim()) { sets.push('ib_key = ?'); vals.push(await encryptSecret(env, body.ib_key)); }
     if (typeof body.ib_machine === 'string') { sets.push('ib_machine = ?'); vals.push(body.ib_machine.trim()); }
