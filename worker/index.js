@@ -236,8 +236,10 @@ const STORAGE_SOFT = 340 * 1024 * 1024;
 const STORAGE_KEEP_MS = 24 * 60 * 60 * 1000;
 // 每人最多留这么多个会话，超了在建新会话时按最久未用淘汰
 const MAX_SESSIONS_PER_USER = 100;
-// 运行事件只是给前端回放步骤用的，72 小时后必然没有价值
-const EVENT_RETENTION_MS = 72 * 60 * 60 * 1000;
+// 运行事件只是「跑的时候给前端推进度」用的传输通道：内容已经写进消息 timeline，
+// 所以 run 一结束就没用了。正常结束的 run 留 10 分钟够前端收尾，异常卡死的 run 留 24 小时兜底。
+const EVENT_RETENTION_MS = 24 * 60 * 60 * 1000;
+const EVENT_DONE_RETENTION_MS = 10 * 60 * 1000;
 const MAX_IMAGE_COUNT = 3;
 const TOKEN_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 const TTS_TOKEN_TTL_MS = 30 * 60 * 1000;
@@ -1073,7 +1075,7 @@ export default {
     if (path === '/api/agent/shot' && request.method === 'GET') return withAuth(request, env, handleAgentShot);
     if (path === '/api/agent/run' && request.method === 'GET') return withAuth(request, env, handleAgentRunInfo);
     if (path === '/api/version' && request.method === 'GET') {
-      return json({ build: '2026-12-06-1455' });
+      return json({ build: '2026-12-06-1460' });
     }
     if (path === '/api/models' && request.method === 'GET') return handleModels(request, env);
     if (path === '/api/diag/tools' && request.method === 'GET') return handleDiagTools(request, env);
@@ -4675,16 +4677,26 @@ async function pruneOldEvents(env, retentionMs) {
   if (now - lastEventAgeAt < 10 * 60 * 1000) return 0;
   lastEventAgeAt = now;
   try {
+    let n = 0;
+    // 1) 已经跑完的 run，事件只等前端把尾巴收完，10 分钟后就没必要留
+    try {
+      const d = await env.DB.prepare(`DELETE FROM agent_events WHERE rowid IN (
+        SELECT rowid FROM agent_events
+        WHERE created_at < ? AND run_id IN (SELECT id FROM agent_runs WHERE status IN ('done','error'))
+        LIMIT 3000)`).bind(now - (retentionMs || EVENT_DONE_RETENTION_MS)).run();
+      n += (d && d.meta && d.meta.changes) || 0;
+    } catch (e) {}
+    // 2) 兜底：卡死、被回收、run 记录都没了的孤儿事件，最多留 24 小时
     const r = await env.DB.prepare('DELETE FROM agent_events WHERE rowid IN (SELECT rowid FROM agent_events WHERE created_at < ? LIMIT 3000)')
-      .bind(now - (retentionMs || EVENT_RETENTION_MS)).run();
-    const n = (r && r.meta && r.meta.changes) || 0;
+      .bind(now - EVENT_RETENTION_MS).run();
+    n += (r && r.meta && r.meta.changes) || 0;
     if (n) await syncStorageStat(env);
     return n;
   } catch (e) { return 0; }
 }
 let lastExactCheckAt = 0;
 async function purgeIfNeeded(env, force, protectId) {
-  // 事件老化跟容量无关：哪怕库还很空，72 小时前的事件也该清掉
+  // 事件老化跟容量无关：哪怕库还很空，跑完的 run 事件也该清掉
   await pruneOldEvents(env);
   // total_bytes 只统计 messages，agent_events 不在里面。所以每半小时无论如何做一次精确统计，
   // 否则「消息不多、事件爆了」这种情况永远触发不到清理。
