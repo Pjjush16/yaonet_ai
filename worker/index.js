@@ -897,7 +897,9 @@ export class AgentWorkflow extends WorkflowEntrypoint {
             }
           }
 
-          const { text: cleanText, images: shots } = splitInlineImages(resultText);
+          const { text: cleanText, images: shotsAll } = splitInlineImages(resultText);
+          const shots = shotsAll.filter((s) => !/^screen-ui/.test(String(s.label || '')));
+          const uiShotRaw = shotsAll.find((s) => /^screen-ui/.test(String(s.label || ''))) || null;
           const shot = shots[0] || null;
           if (shot) {
             if (visionOk) {
@@ -920,11 +922,19 @@ export class AgentWorkflow extends WorkflowEntrypoint {
             } else {
               convo.push({ role: 'tool', tool_call_id: call.id, content: cleanText });
             }
-            const uiShot = shot; // 界面只显示第一张（纯图），标注图留给模型
+            // 界面只显示第一张（纯图）；优先用 JPEG 小图，跨数据中心也能立刻显示
+            const uiShot = uiShotRaw || shot;
             // 截图不长期保存：只在中转表里放一会儿，前端取走就删，没取走的 5 分钟后也自动清。
             // 事件里只留一个 shot id，所以 agent_events 不会因为图变大。
             const shotId = await putShot(env, runId, uiShot.mime, uiShot.data, uiShot.bytes, uiShot.width, uiShot.height);
-            await emit({ image: { shot: shotId, mime: uiShot.mime, bytes: uiShot.bytes, name, width: uiShot.width, height: uiShot.height } });
+            const evImg = { shot: shotId, mime: uiShot.mime, bytes: uiShot.bytes, name, width: uiShot.width, height: uiShot.height };
+            const b64 = String(uiShot.data || '');
+            const used = shotUiCount.get(runId) || 0;
+            if (uiShotRaw && b64 && b64.length <= SHOT_UI_MAX_B64 && used < SHOT_UI_PER_RUN) {
+              evImg.data = b64;
+              shotUiCount.set(runId, used + 1);
+            }
+            await emit({ image: evImg });
           } else {
             convo.push({ role: 'tool', tool_call_id: call.id, content: cleanText });
           }
@@ -1077,7 +1087,7 @@ export default {
     if (path === '/api/agent/shot' && request.method === 'GET') return withAuth(request, env, handleAgentShot);
     if (path === '/api/agent/run' && request.method === 'GET') return withAuth(request, env, handleAgentRunInfo);
     if (path === '/api/version' && request.method === 'GET') {
-      return json({ build: '2026-12-06-1490' });
+      return json({ build: '2026-12-06-1491' });
     }
     if (path === '/api/models' && request.method === 'GET') return handleModels(request, env);
     if (path === '/api/diag/tools' && request.method === 'GET') return handleDiagTools(request, env);
@@ -1967,7 +1977,9 @@ async function appendAgentEvent(env, runId, seq, obj) {
   try {
     let payload = obj;
     if (payload && payload.image && payload.image.data) {
-      payload = { ...payload, image: { ...payload.image, data: undefined, dropped: true } };
+      const b64 = String(payload.image.data);
+      const smallJpeg = /jpe?g/i.test(String(payload.image.mime || '')) && b64.length <= SHOT_UI_MAX_B64;
+      if (!smallJpeg) payload = { ...payload, image: { ...payload.image, data: undefined, dropped: true } };
     }
     let data = JSON.stringify(payload);
     if (data.indexOf('base64,') !== -1) data = stripInlineBase64(data);
@@ -2794,6 +2806,7 @@ async function captureScreen(baseUrl, machineId, apiKey, headers, signal, opts =
   const shotPath = nextShotPath();
   const outPath = shotPath.replace('.png', '-view.png');   // 标注图（编号 + 网格 + 十字）
   const cleanPath = shotPath.replace('.png', '-clean.png'); // 纯图（无任何标注）
+  const uiPath = shotPath.replace('.png', '-ui.jpg');      // 给界面看的小图（JPEG）
   const jsonPath = shotPath.replace('.png', '-see.json');
   const cmd = [
     screenDisplayPreamble(),
@@ -2802,6 +2815,8 @@ async function captureScreen(baseUrl, machineId, apiKey, headers, signal, opts =
     `python3 /data/home/agent-tools/see.py --image ${shotPath} --out ${outPath} --width ${SCREEN_VIEW_WIDTH} --annotate ${annotate ? 1 : 0} --grid ${grid}${mark} > ${jsonPath} 2>/tmp/.yao-see-err.txt || { echo SEE_FAILED >&2; cat /tmp/.yao-see-err.txt >&2; exit 5; }`,
     // 纯图：同尺寸缩放，不画任何框/网格/十字；失败就退回标注图当纯图
     `python3 /data/home/agent-tools/see.py --image ${shotPath} --out ${cleanPath} --width ${SCREEN_VIEW_WIDTH} --annotate 0 --grid 0 >/dev/null 2>&1 || cp ${outPath} ${cleanPath} 2>/dev/null`,
+    // 界面用的小图：同画面转 JPEG（体积是 PNG 的 1/6 左右），走事件内联，跨机房也不会丢
+    `python3 -c "from PIL import Image;im=Image.open('${cleanPath}').convert('RGB');im.save('${uiPath}','JPEG',quality=72,optimize=True)" 2>/dev/null || true`,
     // 前台窗口：type 之前必须核对的那一行
     `echo "ACTIVE_WINDOW=$(xdotool getactivewindow getwindowname 2>/dev/null | head -1 | tr -d '\\n')"`,
     `cat ${jsonPath}`,
@@ -2831,7 +2846,7 @@ async function captureScreen(baseUrl, machineId, apiKey, headers, signal, opts =
   const activeMatch = String(shot.stdout || '').match(/^ACTIVE_WINDOW=(.*)$/m);
   const activeWindow = activeMatch ? activeMatch[1].trim().slice(0, 80) : '';
 
-  const readBoxImage = async (path) => {
+  const readBoxImage = async (path, mime) => {
     const r = await fetch(
       `${baseUrl}/machines/${machineId}/files/content?path=${encodeURIComponent(path)}`,
       { headers: { 'Authorization': `Bearer ${apiKey}` }, signal },
@@ -2848,7 +2863,7 @@ async function captureScreen(baseUrl, machineId, apiKey, headers, signal, opts =
     for (let i = 0; i < u8.length; i += 0x8000) {
       bin += String.fromCharCode.apply(null, u8.subarray(i, i + 0x8000));
     }
-    return { dataUrl: `data:image/png;base64,${btoa(bin)}`, bytes: b.byteLength };
+    return { dataUrl: `data:${mime || 'image/png'};base64,${btoa(bin)}`, bytes: b.byteLength };
   };
 
   const buf = await fetch(
@@ -2868,11 +2883,15 @@ async function captureScreen(baseUrl, machineId, apiKey, headers, signal, opts =
   }
   let clean = null;
   try { clean = await readBoxImage(cleanPath); } catch (e) { if (isAbortError(e)) throw e; }
+  let ui = null;
+  try { ui = await readBoxImage(uiPath, 'image/jpeg'); } catch (e) { if (isAbortError(e)) throw e; }
   const result = {
     dataUrl: `data:image/png;base64,${btoa(binary)}`,
     bytes: buf.byteLength,
     cleanDataUrl: clean ? clean.dataUrl : '',
     cleanBytes: clean ? clean.bytes : 0,
+    uiDataUrl: ui ? ui.dataUrl : '',
+    uiBytes: ui ? ui.bytes : 0,
     activeWindow,
     screenW: meta.screen.w, screenH: meta.screen.h,
     viewW: meta.view.w, viewH: meta.view.h,
@@ -2907,6 +2926,8 @@ function shotWithImage(shot, prefix) {
   const parts = [];
   if (shot.cleanDataUrl) parts.push(`![screen-clean ${shot.viewW}x${shot.viewH}](${shot.cleanDataUrl})`);
   parts.push(`![screen-annotated ${shot.viewW}x${shot.viewH}](${shot.dataUrl})`);
+  // 给界面用的 JPEG：模型不需要（会被过滤掉），只为把图送到浏览器
+  if (shot.uiDataUrl) parts.push(`![screen-ui ${shot.viewW}x${shot.viewH}](${shot.uiDataUrl})`);
   return `${head}\n\n${parts.join('\n')}`;
 }
 
@@ -4628,6 +4649,10 @@ async function syncStorageStat(env) {
 // 跨机房 / 实例重启就拿不到，前端直接显示占位——能传就传，不能传当没有。
 const SHOT_TTL_MS = 60 * 60 * 1000;
 const SHOT_MAX = 1600000;
+// 界面缩略图：JPEG 压过的小图直接跟着 image 事件走，跨机房也能立刻显示（Cache 只在单个数据中心有效）
+const SHOT_UI_MAX_B64 = 400 * 1024;
+const SHOT_UI_PER_RUN = 10;
+const shotUiCount = new Map();
 const SHOT_CACHE_BASE = 'https://shot.yaonet.internal/';
 const shotMem = new Map();   // isolate 内存，最快的一档
 

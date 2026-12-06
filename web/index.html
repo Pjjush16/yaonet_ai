@@ -4,7 +4,7 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover, interactive-widget=resizes-content">
 <title>YAONET</title>
-<meta name="yaonet-build" content="2026-12-06-1490">
+<meta name="yaonet-build" content="2026-12-06-1491">
 <link rel="icon" href="/favicon.ico" sizes="any">
 <link rel="apple-touch-icon" href="/apple-touch-icon.png">
 <link href="https://fonts.googleapis.com/css2?family=Manrope:wght@400;500;600;700;800&display=swap" rel="stylesheet">
@@ -592,6 +592,9 @@
   .shot-meta .dot{width:5px;height:5px;border-radius:50%;background:#22c55e;flex:0 0 auto}
   .shot-meta span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
   .drawer-panel .shot-card{max-width:none}
+  .step-shots{display:flex;gap:8px;margin:2px 0 12px;flex-wrap:wrap}
+  .step-shots img{max-width:calc(50% - 4px);max-height:190px;border-radius:12px;border:1px solid var(--border);background:#000;object-fit:cover;cursor:zoom-in}
+  .step-shots img:only-child{max-width:100%}
   .drawer-panel .shot-card img{max-height:46vh}
 
   @media (max-width:820px){
@@ -2550,6 +2553,8 @@ function renderAgentMsg(m, idx) {
       const cls = anyRun ? 'running' : (anyErr ? 'error' : '');
       groups.push(p);
       bodyHtml += `<div class="step-line ${cls}" data-g="${groups.length - 1}"><span class="sl-text">${esc(stepTextOf(last))}</span>${p.items.length > 1 ? `<span class="sl-count">· 共 ${p.items.length} 步</span>` : ''}<span class="sl-arrow">›</span></div>`;
+      const shotImgs = p.items.filter(x => x.b && x.b.imageUrl).slice(-2).map(x => `<img src="${esc(x.b.imageUrl)}" alt="屏幕截图" data-shot>`).join('');
+      if (shotImgs) bodyHtml += `<div class="step-shots">${shotImgs}</div>`;
     } else {
       thinks.push(p.think);
       bodyHtml += `<div class="step-line" data-think="${thinks.length - 1}"><span class="sl-text">思考</span><span class="sl-arrow">›</span></div>`;
@@ -2579,6 +2584,9 @@ function renderAgentMsg(m, idx) {
         getThink: () => g.think || '',
       });
     };
+  });
+  wrap.querySelectorAll('.step-shots img[data-shot]').forEach(el => {
+    el.onclick = () => openLightbox(el.src);
   });
   wrap.querySelectorAll('.step-line[data-think]').forEach(el => {
     el.onclick = () => showThinkDetail(thinks[Number(el.dataset.think)] || '');
