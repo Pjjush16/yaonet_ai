@@ -4,7 +4,7 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
 <title>YAONET</title>
-<meta name="yaonet-build" content="2026-12-06-1245">
+<meta name="yaonet-build" content="2026-12-06-1255">
 <link rel="icon" href="/favicon.ico" sizes="any">
 <link rel="apple-touch-icon" href="/apple-touch-icon.png">
 <link href="https://fonts.googleapis.com/css2?family=Manrope:wght@400;500;600;700;800&display=swap" rel="stylesheet">
@@ -279,8 +279,9 @@
   @keyframes ring-spin{from{transform:rotate(0deg)}to{transform:rotate(360deg)}}
 
   /* 光标与加载动画 */
-  .cursor{display:inline-block;width:2.5px;height:1.02em;border-radius:2px;background:var(--accent);vertical-align:-.16em;margin-left:3px;
-    transform-origin:50% 72%;will-change:transform,opacity;animation:cursorPulse 1.05s ease-in-out infinite;transition:opacity .18s var(--ease-out)}
+  /* 流式光标：绿色小方块，硬切换地跳（终端那种），不是细竖线 */
+  .cursor{display:inline-block;width:.52em;height:1.02em;border-radius:2px;background:var(--accent);vertical-align:-.16em;margin-left:2px;
+    will-change:opacity;animation:blink 1.05s steps(1,end) infinite;transition:opacity .18s var(--ease-out)}
   .cursor.fade{opacity:0}
   @keyframes cursorPulse{0%,100%{opacity:1;transform:scaleY(1)}50%{opacity:.18;transform:scaleY(.72)}}
   @keyframes blink{50%{opacity:0}}
