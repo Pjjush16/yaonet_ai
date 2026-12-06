@@ -4570,19 +4570,19 @@ function showStepsDetail(steps, think, opts) {
       const resText = b.result == null || b.result === ''
         ? ''
         : (typeof b.result === 'string' ? b.result : JSON.stringify(b.result, null, 2));
-      html += `<div class="step-section">
+      html += `<div class="step-section" data-res-wrap>
           <div class="step-section-label">返回结果</div>
-          <div class="code-box">${resText ? esc(resText) : '<span class="muted">（没有输出）</span>'}</div>
+          <div class="code-box" data-res-box>${resText ? esc(resText) : '<span class="muted">（没有输出）</span>'}</div>
         </div>`;
     }
 
     if (b.imageUrl) {
-      html += `<div class="step-section">
+      html += `<div class="step-section" data-shot-wrap>
           <div class="step-section-label">屏幕截图</div>
           ${shotCardHtml(b.imageUrl, b.imageMeta || {})}
         </div>`;
     } else if (b.shotSkipped) {
-      html += `<div class="step-section">
+      html += `<div class="step-section" data-shot-skip>
           <div class="step-section-label">屏幕截图</div>
           <div class="code-box"><span class="muted">（按设置不保存截图）</span></div>
         </div>`;
@@ -4628,6 +4628,7 @@ function showStepsDetail(steps, think, opts) {
     if (!silent) listTop = drawerBody.scrollTop;
     view.kind = 'detail'; view.i = i;
     const d = detailData(i);
+    drawerBody.dataset.detailKey = String((d.block && d.block.callId) || ('i' + i));
     if (silent) {
       keepScroll(() => { drawerBody.innerHTML = d.html; bindDetail(d); });
       return;
@@ -4638,9 +4639,56 @@ function showStepsDetail(steps, think, opts) {
     drawerSwap(() => { drawerBody.innerHTML = d.html; bindDetail(d); }, 'fwd');
   };
 
+  // 详情页运行中不要整页 innerHTML：图会被重新解码、滚动会被拽回、展开状态会丢。
+  // 这里按块比对，只改状态、追结果文本、补一张截图。
+  const patchDetail = (i) => {
+    const b = getList()[i] || {};
+    const key = String(b.callId || ('i' + i));
+    if (drawerBody.dataset.detailKey !== key) { openDetailPage(i, true); return; }
+    const st = b.status || 'done';
+    const chip = drawerBody.querySelector('.step-page-head .step-chip');
+    if (chip) {
+      const label = st === 'error' ? '执行失败' : (st === 'running' ? '正在执行' : (st === 'skipped' ? '未执行' : '已执行'));
+      if (chip.textContent !== label) chip.textContent = label;
+      if (chip.className !== 'step-chip ' + st) chip.className = 'step-chip ' + st;
+    }
+    if (st !== 'running') {
+      const resText = b.result == null || b.result === ''
+        ? ''
+        : (typeof b.result === 'string' ? b.result : JSON.stringify(b.result, null, 2));
+      const box = drawerBody.querySelector('[data-res-box]');
+      const want = resText || '（没有输出）';
+      if (!box && resText) {
+        const sec = document.createElement('div');
+        sec.className = 'step-section';
+        sec.setAttribute('data-res-wrap', '');
+        sec.innerHTML = '<div class="step-section-label">返回结果</div><div class="code-box" data-res-box></div>';
+        // 有截图块就插在它前面，别把「返回结果」排到图底下
+        const before = drawerBody.querySelector('[data-shot-wrap]');
+        if (before) drawerBody.insertBefore(sec, before); else drawerBody.appendChild(sec);
+        sec.querySelector('[data-res-box]').textContent = want;
+      } else if (box && box.textContent !== want) {
+        box.textContent = want;
+      }
+    }
+    if (b.imageUrl) {
+      const skip = drawerBody.querySelector('[data-shot-skip]');
+      if (skip) skip.remove();          // 图到了就把「按设置不保存」那行换掉，别两条并存
+      const wrap = drawerBody.querySelector('[data-shot-wrap]');
+      if (!wrap) {
+        const sec = document.createElement('div');
+        sec.className = 'step-section';
+        sec.setAttribute('data-shot-wrap', '');
+        sec.innerHTML = `<div class="step-section-label">屏幕截图</div>${shotCardHtml(b.imageUrl, b.imageMeta || {})}`;
+        drawerBody.appendChild(sec);
+        bindShotCard(sec.querySelector('.shot-card'), b.imageUrl);
+      }
+    }
+  };
+
   const refresh = () => {
     if (!drawerOverlay.classList.contains('show')) return;
-    if (view.kind === 'detail') openDetailPage(view.i, true);
+    if (view.kind === 'detail') patchDetail(view.i);
     else if (view.kind === 'think') {
       const body = drawerBody.querySelector('.think-detail-body');
       const ent = getEntries()[view.e];

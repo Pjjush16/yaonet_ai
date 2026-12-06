@@ -1087,7 +1087,7 @@ export default {
     if (path === '/api/agent/shot' && request.method === 'GET') return withAuth(request, env, handleAgentShot);
     if (path === '/api/agent/run' && request.method === 'GET') return withAuth(request, env, handleAgentRunInfo);
     if (path === '/api/version' && request.method === 'GET') {
-      return json({ build: '2026-12-06-1492' });
+      return json({ build: '2026-12-06-1493' });
     }
     if (path === '/api/models' && request.method === 'GET') return handleModels(request, env);
     if (path === '/api/diag/tools' && request.method === 'GET') return handleDiagTools(request, env);
@@ -2133,9 +2133,13 @@ async function handleAgentRunInfo(request, env, auth) {
   if (!(await assertSessionOwner(env, sessionId, auth && auth.uid))) return json({ error: '无权查看' }, 403, request, env);
   try {
     await ensureAgentRunTable(env);
-    let row = await env.DB.prepare(`SELECT id, status, created_at, updated_at, message_id
-      FROM agent_runs WHERE session_id = ? ORDER BY updated_at DESC LIMIT 1`)
-      .bind(sessionId).first();
+    // 老库可能还没加 message_id 列：第一条失败就退回不带该列的查询，别整条接口 500
+    let row = null;
+    try {
+      row = await env.DB.prepare(`SELECT id, status, created_at, updated_at, message_id
+        FROM agent_runs WHERE session_id = ? ORDER BY updated_at DESC LIMIT 1`)
+        .bind(sessionId).first();
+    } catch (e) { row = null; }
     if (!row) {
       row = await env.DB.prepare(`SELECT id, status, created_at, updated_at
         FROM agent_runs WHERE session_id = ? ORDER BY updated_at DESC LIMIT 1`)
