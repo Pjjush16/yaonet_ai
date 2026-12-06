@@ -4,7 +4,7 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
 <title>YAONET</title>
-<meta name="yaonet-build" content="2026-12-06-1310">
+<meta name="yaonet-build" content="2026-12-06-1325">
 <link rel="icon" href="/favicon.ico" sizes="any">
 <link rel="apple-touch-icon" href="/apple-touch-icon.png">
 <link href="https://fonts.googleapis.com/css2?family=Manrope:wght@400;500;600;700;800&display=swap" rel="stylesheet">
@@ -2127,15 +2127,25 @@ function closeSidebarUiNow() {
 }
 function topLayerClose() {
   if (lightbox && !lightbox.hidden) { lbClose(true); return true; }
-  if (drawerOverlay.classList.contains('show')) { closeDrawerUi(); return true; }
+  if (drawerOverlay.classList.contains('show')) {
+    // 抽屉内的二级页（单步详情 / 思考全文）先退一级，而不是整块关掉
+    if (drawerBackFn) { const fn = drawerBackFn; drawerBackFn = null; fn(); return true; }
+    closeDrawerUi(); return true;
+  }
   if (sidebar && sidebar.classList.contains('mobile-open')) { closeSidebarUiNow(); return true; }
   if (agentModal.classList.contains('show')) { agentModal.classList.remove('show'); return true; }
   if (waitModal && waitModal.classList.contains('show')) { clearWaitPrompt(); return true; }
   return false;
 }
-window.addEventListener('popstate', () => {
-  uiDepth = Math.max(0, uiDepth - 1);
+window.addEventListener('popstate', (ev) => {
+  // 深度以历史记录里自己写的 y 为准：这样即使某次“打开→直接关掉”没走 back，
+  // 也不会留下一个虚高计数，把后面的返回一次性吞掉。
+  const y = ev.state && typeof ev.state.y === 'number' ? ev.state.y : 0;
+  uiDepth = Math.max(0, y);
+  // 一次返回只关一层。以前这里还有一句“还有条目就再 back 一次”的兜底，
+  // 只要某一层没对上（比如灯箱已经自己关了），它就会连锁后退，一路退到首页。
   if (topLayerClose()) return;
+  // 没有层可关了：退回“新对话”界面。这里不追着 history.back()，一次返回只做一件事。
   if (currentMessages && currentMessages.length) {
     // 没有浮层可关：从会话退回“新对话”界面（不建新会话，也不动服务端数据）
     currentSessionId = null;
@@ -2146,7 +2156,11 @@ window.addEventListener('popstate', () => {
 });
 
 $('drawerClose').onclick = () => { if (!uiConsume()) closeDrawerUi(); };
-$('drawerBack').onclick = () => { if (drawerBackFn) drawerBackFn(); };
+$('drawerBack').onclick = () => {
+  if (!drawerBackFn) return;
+  if (uiDepth > 0) { history.back(); return; }
+  const fn = drawerBackFn; drawerBackFn = null; fn();
+};
 drawerOverlay.onclick = (e) => { if (e.target === drawerOverlay) { if (!uiConsume()) closeDrawerUi(); } };
 $('closeAgentModal').onclick = () => { agentModal.classList.remove('show'); };
 
@@ -3548,12 +3562,15 @@ function showStepsDetail(steps, think, opts) {
   const view = { kind: 'list', i: 0, e: 0 };
   openDrawerUi();
 
+  let listTop = 0;   // 一级列表的滚动位置，从二级页退回来时还原
   const openThinkAt = (eIdx) => {
+    listTop = drawerBody.scrollTop;
     view.kind = 'think'; view.e = eIdx;
     drawerTitle.textContent = '思考过程';
     const ent = getEntries()[eIdx];
     const txt = ent && ent.k === 'think' ? String(ent.text || '') : '';
     setDrawerBack(backToList, () => renderList('back'));
+    uiPush('drawer-think');
     drawerSwap(() => {
       drawerBody.innerHTML = `<div class="think-detail-body"></div>`;
       const tb = drawerBody.querySelector('.think-detail-body');
@@ -3650,7 +3667,13 @@ function showStepsDetail(steps, think, opts) {
     }
     drawerTitle.textContent = '执行过程';
     setDrawerBack(false);
-    drawerSwap(() => { drawerBody.innerHTML = listHtml(); bindRows(); }, dir);
+    // 从二级页按返回：回到进来之前那一屏，而不是被重置到列表底部/顶部
+    const backTo = dir === 'back' ? listTop : 0;
+    drawerSwap(() => {
+      drawerBody.innerHTML = listHtml();
+      bindRows();
+      drawerBody.scrollTop = backTo;
+    }, dir);
   };
 
   const detailData = (i) => {
@@ -3725,6 +3748,7 @@ function showStepsDetail(steps, think, opts) {
   };
 
   const openDetailPage = (i, silent) => {
+    if (!silent) listTop = drawerBody.scrollTop;
     view.kind = 'detail'; view.i = i;
     const d = detailData(i);
     if (silent) {
@@ -3733,6 +3757,7 @@ function showStepsDetail(steps, think, opts) {
     }
     drawerTitle.textContent = stepTextOf(d.block) || `第 ${i + 1} 步`;
     setDrawerBack(backToList, () => renderList('back'));
+    uiPush('drawer-detail');
     drawerSwap(() => { drawerBody.innerHTML = d.html; bindDetail(d); }, 'fwd');
   };
 
@@ -4049,7 +4074,8 @@ function lbReset(animate) {
 }
 
 function lbClose(fromPop) {
-  if (!fromPop && uiDepth > 0 && lightbox && !lightbox.hidden) { history.back(); return; }
+  if (!fromPop && lbGuarded) { history.back(); return; }
+  lbGuarded = false;
   lightbox.classList.remove('show');
   lightbox.hidden = true;
   lightbox.innerHTML = '';
@@ -4178,10 +4204,10 @@ function lbInit() {
   });
 }
 
+var lbGuarded = false;
 function openLightbox(src) {
   lbInit();
-  const wasHidden = lightbox.hidden;
-  if (wasHidden) uiPush('lightbox');
+  if (!lbGuarded && lightbox.hidden !== false) { lbGuarded = true; uiPush('lightbox'); }
   lightbox.innerHTML = `
     <img src="" alt="" draggable="false">
     <button class="lb-close" data-act="close" aria-label="关闭">
