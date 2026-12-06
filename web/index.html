@@ -4,7 +4,7 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
 <title>YAONET</title>
-<meta name="yaonet-build" content="2026-12-06-0908">
+<meta name="yaonet-build" content="2026-12-06-0915">
 <link rel="icon" href="/favicon.ico" sizes="any">
 <link rel="apple-touch-icon" href="/apple-touch-icon.png">
 <link href="https://fonts.googleapis.com/css2?family=Manrope:wght@400;500;600;700;800&display=swap" rel="stylesheet">
@@ -2485,11 +2485,12 @@ async function runStream(aiIdx, searchEnabled, agentMode) {
     const header = box.querySelector('.timeline-header');
     const content = box.querySelector('.timeline-content');
     const titleEl = box.querySelector('.timeline-title');
-    const seg = { box: box, header: header, content: content, title: titleEl, userPinned: true };
+    const seg = { box: box, header: header, content: content, title: titleEl, userPinned: true, manual: false };
     header.addEventListener('click', () => {
       const open = box.classList.toggle('open');
       header.classList.toggle('open', open);
       seg.userPinned = open;
+      seg.manual = true;   // 用户亲手点过：之后不再替他自动收起
       if (open) { box.removeAttribute('data-collapsed-preview'); content.scrollTop = content.scrollHeight; }
     });
     titleEl.textContent = title || '';
@@ -2743,10 +2744,16 @@ async function runStream(aiIdx, searchEnabled, agentMode) {
                 if (stepGroup) { stepGroup.el.classList.remove('running'); stepGroup = null; mdEl = newMd(); }
                 pendingThink = ''; pendingEntries = []; pendingCurThink = null;
               } else if (tl) {
-                // 普通模式：只把时间线收起来，正文继续写在同一个容器里
+                // 普通模式：正文开始就封口。用户自己展开过的不要再折回去，
+                // 否则思考/正文交替输出时，每次展开都会被下一段正文打断。
                 tl.box.classList.remove('generating');
                 tl.title.textContent = '已深度思考 (点击展开)';
-                if (tl.box.classList.contains('open')) { tl.box.classList.remove('open'); tl.header.classList.remove('open'); }
+                if (!tl.manual && tl.box.classList.contains('open')) {
+                  tl.box.classList.remove('open'); tl.header.classList.remove('open');
+                }
+                // 封口：后面的思考另起一块，不要续写进用户正在看的那一块
+                tl = null;
+                currentReasoningBlock = null;
               }
               if (!mdEl) mdEl = newMd();
               const blk = currentMessages[aiIdx].blocks;
