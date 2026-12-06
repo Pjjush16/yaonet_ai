@@ -4,7 +4,7 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover, interactive-widget=resizes-content">
 <title>YAONET</title>
-<meta name="yaonet-build" content="2026-12-06-1390">
+<meta name="yaonet-build" content="2026-12-06-1395">
 <link rel="icon" href="/favicon.ico" sizes="any">
 <link rel="apple-touch-icon" href="/apple-touch-icon.png">
 <link href="https://fonts.googleapis.com/css2?family=Manrope:wght@400;500;600;700;800&display=swap" rel="stylesheet">
@@ -3750,6 +3750,7 @@ async function runStream(aiIdx, searchEnabled, agentMode) {
     // 服务端已经说完了，但打字机可能还在缓冲区里吐：先冲干净，避免最后一下“啪”地整段跳出来
     await flushTyping(3200);
     streaming = false;
+    settleLiveDrawer();
     sealPendingTools(currentMessages[aiIdx].blocks);
     scheduleLiveDrawerRefresh();
     // 正文按 blocks 里的分段拼回完整文本，和渲染顺序保持一致
@@ -4128,6 +4129,7 @@ async function resumeAgentRunInner(sessionId) {
     }
   } finally {
     streaming = false;
+    settleLiveDrawer();
     clearTypingCursor(document);
     abortCtrl = null;
     resumeRunId = null;
@@ -4177,6 +4179,10 @@ function closeLiveDrawer() {
   liveDrawer = null;
   if (liveDrawerTimer) { clearTimeout(liveDrawerTimer); liveDrawerTimer = 0; }
 }
+// 这一轮写完了：把还在缓冲区里的字一次性铺完，之后不再逐字
+function settleLiveDrawer() {
+  if (liveDrawer && liveDrawer.settle) { try { liveDrawer.settle(); } catch (e) {} }
+}
 
 function showStepsDetail(steps, think, opts) {
   const srcSteps = (opts && opts.getSteps) ? opts.getSteps : () => steps;
@@ -4208,6 +4214,7 @@ function showStepsDetail(steps, think, opts) {
 
   let listTop = 0;   // 一级列表的滚动位置，从二级页退回来时还原
   const openThinkAt = (eIdx) => {
+    closeLiveDrawer();
     listTop = drawerBody.scrollTop;
     view.kind = 'think'; view.e = eIdx;
     drawerTitle.textContent = '思考过程';
@@ -4221,6 +4228,19 @@ function showStepsDetail(steps, think, opts) {
       const typer = makeTextTyper((t) => { tb.textContent = t; });
       tb._typer = typer;
       typer.set(txt);
+      typer.flush();   // 打开这一刻已有的全文直接给，不从头再跑一遍
+      const ents = getEntries();
+      const last = ents[ents.length - 1];
+      if (streaming && eIdx === ents.length - 1 && last && last.k === 'think') {
+        liveDrawer = {
+          refresh: () => {
+            const e2 = getEntries()[eIdx];
+            typer.set(e2 && e2.k === 'think' ? String(e2.text || '') : '');
+          },
+          stop: () => typer.stop(),
+          settle: () => typer.flush(),
+        };
+      }
     }, 'fwd');
   };
 
@@ -4519,12 +4539,16 @@ function showThinkDetail(think, liveSrc) {
   drawerBody.innerHTML = `<div class="think-fold open"><div class="think-fold-head"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg><span>思考</span></div><div class="think-fold-body"></div></div>`;
   const body = drawerBody.querySelector('.think-fold-body');
   const typer = makeTextTyper((txt) => { body.textContent = txt; });
-  typer.set(typeof liveSrc === 'function' ? String(liveSrc() || '') : String(think || ''));
-  if (typeof liveSrc === 'function') {
-    // 还在流式：抽屉跟着一起长，同样走缓冲打字机，而不是“打开那一刻的快照”
-    liveDrawer = { refresh: () => typer.set(String(liveSrc() || '')), stop: () => typer.stop() };
-  } else {
-    typer.flush();
+  const live = typeof liveSrc === 'function' && streaming;
+  typer.set(live ? String(liveSrc() || '') : (typeof liveSrc === 'function' ? String(liveSrc() || '') : String(think || '')));
+  typer.flush();   // 打开那一刻已经写出来的部分直接铺满，别重放
+  if (live) {
+    // 真的还在写：之后新长出来的字才逐字补进去
+    liveDrawer = {
+      refresh: () => typer.set(String(liveSrc() || '')),
+      stop: () => typer.stop(),
+      settle: () => typer.flush(),
+    };
   }
   openDrawerUi();
 }
