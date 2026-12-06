@@ -4,7 +4,7 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
 <title>YAONET</title>
-<meta name="yaonet-build" content="2026-12-06-0915">
+<meta name="yaonet-build" content="2026-12-06-0922">
 <link rel="icon" href="/favicon.ico" sizes="any">
 <link rel="apple-touch-icon" href="/apple-touch-icon.png">
 <link href="https://fonts.googleapis.com/css2?family=Manrope:wght@400;500;600;700;800&display=swap" rel="stylesheet">
@@ -119,10 +119,13 @@
   .timeline-header svg { transition: transform .2s; }
   .timeline-header.open svg { transform: rotate(90deg); }
   
-  .timeline-content { display: none; font-size: .85rem; color: var(--text-3); line-height: 1.6; padding-bottom: 12px; }
+  .timeline-content { display: block; max-height: 0; overflow: hidden; opacity: 0; transform: translateY(-2px); pointer-events: none;
+    font-size: .85rem; color: var(--text-3); line-height: 1.6; padding-bottom: 0;
+    transition: max-height var(--dur-base) var(--ease-ios), opacity var(--dur-base) var(--ease-ios), transform var(--dur-base) var(--ease-ios), padding-bottom var(--dur-base) var(--ease-ios); }
   /* 展开永远受高度限制、自己滚：思考再长也不把消息挤成一面墙 */
   /* 展开就限高可滚：老 WebView 不认 min() 时用 320px 兜底，避免整条声明失效后无限铺开 */
-  .timeline-box.open .timeline-content { display: block; max-height: 320px; max-height: min(46vh, 320px); overflow-y: auto; overscroll-behavior: contain; -webkit-overflow-scrolling: touch; scrollbar-width: thin; }
+  .timeline-box.open .timeline-content { max-height: 320px; max-height: min(46vh, 320px); opacity: 1; transform: none; pointer-events: auto;
+    overflow-y: auto; overscroll-behavior: contain; -webkit-overflow-scrolling: touch; scrollbar-width: thin; padding-bottom: 12px; }
   .timeline-box.open .timeline-content::-webkit-scrollbar { width: 4px; }
   .timeline-box.open .timeline-content::-webkit-scrollbar-thumb { background: var(--border-strong); border-radius: 4px; }
   /* 收起时露出一行预览，知道它在动，但不占地方 */
@@ -258,6 +261,7 @@
   .welcome-composer-slot{width:100%;padding:0 20px calc(16px + env(safe-area-inset-bottom));flex-shrink:0}
   .scroll-to-bottom-btn{position:absolute;right:20px;bottom:0;z-index:20;width:36px;height:36px;border-radius:50%;border:none;padding:0;display:grid;place-items:center;background:var(--surface);color:var(--accent);box-shadow:0 2px 8px rgba(0,0,0,.08), 0 0 0 1px var(--border);cursor:pointer;opacity:0;transform:scale(.6);pointer-events:none;transition:opacity .2s ease,transform .25s cubic-bezier(0.34, 1.56, 0.64, 1),background .15s ease,color .15s ease}
   .scroll-to-bottom-btn.visible{opacity:1;transform:scale(1);pointer-events:auto}
+  .scroll-to-bottom-btn.visible:active{transform:scale(.88);transition-duration:.09s}
   .scroll-to-bottom-btn:hover{background:var(--accent-soft);color:var(--accent)}
   .btn-arrow{width:16px;height:16px;grid-area:1 / 1}
   .btn-ring{width:36px;height:36px;grid-area:1 / 1;opacity:0;transition:opacity .2s ease}
@@ -266,7 +270,10 @@
   @keyframes ring-spin{from{transform:rotate(0deg)}to{transform:rotate(360deg)}}
 
   /* 光标与加载动画 */
-  .cursor{display:inline-block;width:6px;height:1em;background:var(--accent);vertical-align:-.12em;margin-left:2px;animation:blink 1s infinite}
+  .cursor{display:inline-block;width:2.5px;height:1.02em;border-radius:2px;background:var(--accent);vertical-align:-.16em;margin-left:3px;
+    transform-origin:50% 72%;will-change:transform,opacity;animation:cursorPulse 1.05s ease-in-out infinite;transition:opacity .18s var(--ease-out)}
+  .cursor.fade{opacity:0}
+  @keyframes cursorPulse{0%,100%{opacity:1;transform:scaleY(1)}50%{opacity:.18;transform:scaleY(.72)}}
   @keyframes blink{50%{opacity:0}}
   .loading-dots{color:var(--text-3);font-size:.9rem;display:inline-flex;align-items:center;gap:4px}
   .loading-dots::after{content:'';animation:dots 1.5s infinite steps(4)}
@@ -349,6 +356,9 @@
   @keyframes fadeIn{from{opacity:0}to{opacity:1}}
   @keyframes popIn{from{opacity:0;transform:scale(.94)}to{opacity:1;transform:none}}
   @keyframes imgIn{from{opacity:0;transform:scale(1.015)}to{opacity:1;transform:none}}
+  /* 流式增量的“打字感”：只给新到的那几个字符加，旧文字不动 */
+  @keyframes tkIn{from{opacity:.22}to{opacity:1}}
+  .md .tk{animation:tkIn .26s var(--ease-ios) both}
 
   /* 消息与步骤的入场：位移只有 10px，短、快、不拖 */
   .msg.enter{animation:fadeUp var(--dur-slow) var(--ease-ios) both}
@@ -1166,26 +1176,54 @@ function safeScrollToBottom() {
   });
 }
 
-function forceScrollToBottom() {
+// 缓动滚动：距离越远给的时间越长，但封顶 420ms，不做那种“慢慢滑一屏”的拖沓。
+// 每帧重算目标位置，流式还在长高也不会停在半路。
+function smoothScrollToBottom(duration) {
   if (!chatScroll) return;
-  // 点击 = 明确进入 following，并立刻落到底。
-  // 不赌 smooth 时长，也不再“超时没到底就退回 released”——那正是点了不跟随的原因。
-  autoScroll = true;
+  const startTop = chatScroll.scrollTop;
+  const t0 = performance.now();
+  const dur = duration || 320;
   programmaticScroll = true;
-  scrollToBottomBtn.classList.remove('visible');
-  scrollToBottomBtn.setAttribute('aria-hidden', 'true');
-  jumpToBottom();
-
-  let frames = 0;
-  const settle = () => {
-    jumpToBottom();
-    if (++frames < 3) { requestAnimationFrame(settle); return; }
+  // 关键：容器本身是 scroll-behavior:smooth，逐帧赋值会被浏览器再动画化一次，
+  // 结果是“慢慢蠕行 + 末尾突然跳到底”。动画期间必须先关掉。
+  const prevBehavior = chatScroll.style.scrollBehavior;
+  chatScroll.style.scrollBehavior = 'auto';
+  const restore = () => { chatScroll.style.scrollBehavior = prevBehavior; };
+  const ease = (t) => 1 - Math.pow(1 - t, 3);
+  const step = (now) => {
+    if (!autoScroll) { programmaticScroll = false; restore(); syncScrollButton(); return; }
+    const k = Math.min(1, (now - t0) / dur);
+    const target = chatScroll.scrollHeight - chatScroll.clientHeight;
+    chatScroll.scrollTop = startTop + (target - startTop) * ease(k);
+    if (k < 1) { requestAnimationFrame(step); return; }
+    chatScroll.scrollTop = chatScroll.scrollHeight - chatScroll.clientHeight;
+    restore();
     programmaticScroll = false;
     lastScrollTop = chatScroll.scrollTop;
-    if (!isAtBottom()) autoScroll = false;   // 极端：落位瞬间内容又变高，退回并让按钮出现
     syncScrollButton();
   };
-  requestAnimationFrame(settle);
+  requestAnimationFrame(step);
+}
+
+function forceScrollToBottom() {
+  if (!chatScroll) return;
+  // 点击 = 明确进入 following，并平滑落到底；落地后一定贴在底部。
+  autoScroll = true;
+  scrollToBottomBtn.classList.remove('visible');
+  scrollToBottomBtn.setAttribute('aria-hidden', 'true');
+  const far = chatScroll.scrollHeight - chatScroll.clientHeight - chatScroll.scrollTop;
+  if (far > 80) {
+    smoothScrollToBottom(Math.min(420, 200 + far * 0.1));
+  } else {
+    programmaticScroll = true;
+    jumpToBottom();
+    requestAnimationFrame(() => {
+      jumpToBottom();
+      programmaticScroll = false;
+      lastScrollTop = chatScroll.scrollTop;
+      syncScrollButton();
+    });
+  }
 }
 if (scrollToBottomBtn) {
   scrollToBottomBtn.setAttribute('aria-hidden', 'true');
@@ -1866,10 +1904,50 @@ function stepTextOf(b) {
 // 抽屉里的状态行：已执行代码 / 执行代码失败
 // 打字光标只是“这一段还在流”的标记。收尾/开新段时必须拔掉，否则上一段正文末尾会一直闪。
 // 放在顶层：实时流（runStream）和刷新续跑（resumeAgentRun）都要用。
+// 光标要贴在最后一段文字的末尾。直接 append 到 .md 上时，
+// 最后一个块级元素（p/li/pre）会把光标挤到下一行，出现一根孤零零的竖条。
+function attachCursor(md, cursor) {
+  const last = md && md.lastElementChild;
+  if (last && /^(P|LI|H1|H2|H3|H4|H5|H6|BLOCKQUOTE|PRE|TD|TH)$/.test(last.tagName)) {
+    last.appendChild(cursor);
+    return;
+  }
+  if (md) md.appendChild(cursor);
+}
+
+// 只给“这次新写出来的字符”包一层淡入，旧文字不动声色。
+// 走 TreeWalker 按字符偏移切文本节点，代价与新增字数同级。
+function animateNewChars(root, fromLen) {
+  if (!root || !root.childNodes) return;
+  let acc = 0;
+  const jobs = [];
+  const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, null);
+  let node;
+  while ((node = walker.nextNode())) {
+    const text = node.nodeValue || '';
+    if (!text) continue;
+    if (acc + text.length > fromLen) jobs.push([node, Math.max(0, fromLen - acc)]);
+    acc += text.length;
+  }
+  for (let i = 0; i < jobs.length; i++) {
+    const [n, start] = jobs[i];
+    const tail = start > 0 ? n.splitText(start) : n;
+    if (!tail.nodeValue || !tail.nodeValue.trim()) continue;
+    const span = document.createElement('span');
+    span.className = 'tk';
+    tail.parentNode.replaceChild(span, tail);
+    span.appendChild(tail);
+  }
+}
+
 function clearTypingCursor(root) {
   const box = root || document;
   if (!box || !box.querySelectorAll) return;
-  box.querySelectorAll('.cursor').forEach((n) => n.remove());
+  box.querySelectorAll('.cursor').forEach((n) => {
+    if (n.classList.contains('fade')) return;
+    n.classList.add('fade');                       // 先淡出，别“啪”一下消失
+    setTimeout(() => n.remove(), 200);
+  });
 }
 
 function stepStateOf(b) {
@@ -2366,7 +2444,14 @@ function refreshSend() { sendBtn.disabled = streaming || (!inputEl.value.trim() 
 
 // 输入框自适应高度：只有这里改 height，别处（发送后清空）也必须走它，
 // 否则清空不会触发 input 事件，框会一直撑着，直到下次敲键才缩回去。
-function autosizeInput() {
+function autosizeInput(animate) {
+  // 打字时要跟手，不能有过渡；只有“发出去清空”这一下才让它顺滑地缩回去
+  if (animate) {
+    inputEl.style.transition = 'height .2s cubic-bezier(.32,.72,0,1)';
+    setTimeout(() => { inputEl.style.transition = ''; }, 220);
+  } else {
+    inputEl.style.transition = '';
+  }
   inputEl.style.height = 'auto';
   inputEl.style.height = inputEl.scrollHeight + 'px';
   refreshSend();
@@ -2393,7 +2478,7 @@ async function sendMessage() {
 
   const userMsg = { role: 'user', content: text, images: imgs };
   currentMessages.push(userMsg);
-  inputEl.value = ''; attachments = []; renderAttachTray(); autosizeInput();
+  inputEl.value = ''; attachments = []; renderAttachTray(); autosizeInput(true);
   renderMessages({ enterLast: true });
 
   const aiIdx = currentMessages.length;
@@ -2528,6 +2613,7 @@ async function runStream(aiIdx, searchEnabled, agentMode) {
   abortCtrl = new AbortController();
 
   let acc = '';
+  let paintedLen = 0;          // 上一次已经画出来的字符数，用来只动画新增的那一截
   let currentReasoningBlock = null;
   let paintScheduled = false;
 
@@ -2543,7 +2629,15 @@ async function runStream(aiIdx, searchEnabled, agentMode) {
     requestAnimationFrame(() => {
       paintScheduled = false;
       if (!mdEl || !streaming) return;
-      if (acc) mdEl.innerHTML = renderMd(acc, true) + '<span class="cursor"></span>';
+      if (acc) {
+        const prevLen = paintedLen;
+        mdEl.innerHTML = renderMd(acc, true);
+        if (acc.length > prevLen) animateNewChars(mdEl, prevLen);
+        const cur = document.createElement('span');
+        cur.className = 'cursor';
+        attachCursor(mdEl, cur);
+        paintedLen = acc.length;
+      }
       safeScrollToBottom();
     });
   }
