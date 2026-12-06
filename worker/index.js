@@ -1073,7 +1073,7 @@ export default {
     if (path === '/api/agent/shot' && request.method === 'GET') return withAuth(request, env, handleAgentShot);
     if (path === '/api/agent/run' && request.method === 'GET') return withAuth(request, env, handleAgentRunInfo);
     if (path === '/api/version' && request.method === 'GET') {
-      return json({ build: '2026-12-06-1450' });
+      return json({ build: '2026-12-06-1455' });
     }
     if (path === '/api/models' && request.method === 'GET') return handleModels(request, env);
     if (path === '/api/diag/tools' && request.method === 'GET') return handleDiagTools(request, env);
@@ -4610,9 +4610,10 @@ async function syncStorageStat(env) {
 // 按“最久没有新消息的会话”整条淘汰，而不是抽掉中间某条消息——
 // 单条裁剪会把会话拦腰截断：用户点开看到的是没头没尾的回答，模型也失去上下文。
 // —— 截图中转：不写 D1、不写 DO、不写 KV ——
-// 图片只活在「Worker 进程内存 + 边缘缓存」里，5 分钟自动过期。
+// 图片只活在「Worker 进程内存 + 边缘缓存」里，1 小时自动过期。
+// 取完不删：刷新、重连、重放同一条事件都还能再看到这张图；
 // 跨机房 / 实例重启就拿不到，前端直接显示占位——能传就传，不能传当没有。
-const SHOT_TTL_MS = 5 * 60 * 1000;
+const SHOT_TTL_MS = 60 * 60 * 1000;
 const SHOT_MAX = 1600000;
 const SHOT_CACHE_BASE = 'https://shot.yaonet.internal/';
 const shotMem = new Map();   // isolate 内存，最快的一档
@@ -4629,11 +4630,11 @@ async function putShot(env, runId, mime, data, bytes, width, height) {
       bytes: Number(bytes) || s.length, width: Number(width) || 0, height: Number(height) || 0, at: Date.now(),
     });
     shotMem.set(id, body);
-    // 内存里只留最近 12 张，超了丢最旧的（正常前端几秒内就取走）
-    while (shotMem.size > 12) shotMem.delete(shotMem.keys().next().value);
+    // 内存只是热层：留最近 20 张，再多了丢最旧的（真正的副本在边缘缓存里）
+    while (shotMem.size > 20) shotMem.delete(shotMem.keys().next().value);
     try {
       await caches.default.put(shotKey(id), new Response(body, {
-        headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'max-age=300' },
+        headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'max-age=3600' },
       }));
     } catch (e) { /* 缓存不可用就只靠内存 */ }
     return id;
@@ -4646,17 +4647,16 @@ async function putShot(env, runId, mime, data, bytes, width, height) {
 async function takeShot(env, id) {
   const mem = shotMem.get(id);
   if (mem) {
-    shotMem.delete(id);
-    try { await caches.default.delete(shotKey(id)); } catch (e) {}
-    try { return JSON.parse(mem); } catch (e) { return null; }
+    try { return JSON.parse(mem); } catch (e) {}
   }
   try {
     const r = await caches.default.match(shotKey(id));
     if (!r) return null;
     const text = await r.text();
-    try { await caches.default.delete(shotKey(id)); } catch (e) {}
     const row = JSON.parse(text);
     if (Number(row.at) && Date.now() - Number(row.at) > SHOT_TTL_MS) return null;
+    shotMem.set(id, text);
+    while (shotMem.size > 20) shotMem.delete(shotMem.keys().next().value);
     return row;
   } catch (e) { return null; }
 }
