@@ -227,8 +227,15 @@ const resumeUrl = (env) => {
 const MAX_BODY_BYTES = 5 * 1024 * 1024;
 const activeRuns = new Map(); // sessionId -> AbortController，只由显式取消接口触发
 
+// D1 免费版上限 500MB。这里留出富余：真实占用（messages + agent_events）到 450MB 触发清理，
+// 清到 380MB 收手；total_bytes 只是 messages 的增量子数，超过 340MB 才开始做全表精确统计。
 const STORAGE_CAP = 450 * 1024 * 1024;
-const STORAGE_TARGET = 400 * 1024 * 1024;
+const STORAGE_TARGET = 380 * 1024 * 1024;
+const STORAGE_SOFT = 340 * 1024 * 1024;
+// 最近 24 小时动过的会话不删：清理只吃掉真正没人看的老会话，不打断正在用的对话
+const STORAGE_KEEP_MS = 24 * 60 * 60 * 1000;
+// 每人最多留这么多个会话，超了在建新会话时按最久未用淘汰
+const MAX_SESSIONS_PER_USER = 100;
 const MAX_IMAGE_COUNT = 3;
 const TOKEN_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 const TTS_TOKEN_TTL_MS = 30 * 60 * 1000;
@@ -1028,6 +1035,9 @@ export default {
     if (path === '/api/admin/invites' && request.method === 'POST') return requireAdmin(request, env, handleAdminInviteCreate);
     if (path.startsWith('/api/admin/invites/') && request.method === 'DELETE') return requireAdmin(request, env, handleAdminInviteDelete);
     if (path === '/api/admin/users/update' && request.method === 'POST') return requireAdmin(request, env, handleAdminUserUpdate);
+    if (path === '/api/admin/storage' && request.method === 'GET') return requireAdmin(request, env, handleAdminStorage);
+    if (path === '/api/admin/storage/prune' && request.method === 'POST') return requireAdmin(request, env, handleAdminStoragePrune);
+    if (path === '/api/diag/db' && request.method === 'GET') return handleDiagDb(request, env);
     if (path === '/api/chat/cancel' && request.method === 'POST') {
       return withAuth(request, env, async (req, env, auth) => {
         let b = {};
@@ -1054,7 +1064,7 @@ export default {
     if (path === '/api/agent/status' && request.method === 'GET') return withAuth(request, env, handleAgentStatus);
     if (path === '/api/agent/run' && request.method === 'GET') return withAuth(request, env, handleAgentRunInfo);
     if (path === '/api/version' && request.method === 'GET') {
-      return json({ build: '2026-12-06-1420' });
+      return json({ build: '2026-12-06-1425' });
     }
     if (path === '/api/models' && request.method === 'GET') return handleModels(request, env);
     if (path === '/api/diag/tools' && request.method === 'GET') return handleDiagTools(request, env);
@@ -3806,6 +3816,7 @@ async function handleMe(request, env, auth) {
       has: !!ibKey, tail: tailOf(ibKey), machine: u.ib_machine || '',
       source: ibSource,
     },
+    storage: await storageBrief(env),
   }, 200, request, env);
 }
 
@@ -4149,11 +4160,55 @@ async function handleGetSessions(request, env, auth) {
   const { results } = await env.DB.prepare('SELECT id, title, created_at, updated_at FROM sessions WHERE user_id = ? ORDER BY updated_at DESC LIMIT 100').bind(auth.uid).all();
   return json({ sessions: results || [] }, 200, request, env);
 }
+// 每人最多留 MAX_SESSIONS_PER_USER 条会话，超了按“最久没新消息”淘汰，防止一个人把库占满
+async function enforceSessionLimit(env, uid, keepId) {
+  try {
+    const c = await env.DB.prepare('SELECT COUNT(*) AS n FROM sessions WHERE user_id = ?').bind(uid).first();
+    const n = Number((c && c.n) || 0);
+    if (n <= MAX_SESSIONS_PER_USER) return;
+    const { results } = await env.DB.prepare(
+      `SELECT s.id AS id, COALESCE(MAX(m.created_at), s.updated_at) AS last
+         FROM sessions s LEFT JOIN messages m ON m.session_id = s.id
+        WHERE s.user_id = ? AND s.id <> ? GROUP BY s.id ORDER BY last ASC LIMIT ?`
+    ).bind(uid, keepId || '', n - MAX_SESSIONS_PER_USER).all();
+    for (const r of results || []) await dropSessionData(env, r.id);
+    await syncStorageStat(env);
+  } catch (e) { console.log('[storage] session limit failed:', (e && e.message) || e); }
+}
+
+async function storageBrief(env) {
+  try {
+    const row = await env.DB.prepare('SELECT total_bytes FROM storage_stats WHERE id = 1').first();
+    return { used: Number((row && row.total_bytes) || 0), cap: STORAGE_CAP };
+  } catch (e) { return { used: 0, cap: STORAGE_CAP }; }
+}
+
+async function handleAdminStorage(request, env) {
+  const st = await dbStats(env);
+  const row = await env.DB.prepare('SELECT total_bytes FROM storage_stats WHERE id = 1').first().catch(() => null);
+  st.counter = Number((row && row.total_bytes) || 0);
+  return json(st, 200, request, env);
+}
+
+async function handleAdminStoragePrune(request, env) {
+  const before = await dbStats(env);
+  await purgeIfNeeded(env, true);
+  const after = await dbStats(env);
+  return json({ before, after }, 200, request, env);
+}
+
+async function handleDiagDb(request, env) {
+  const token = request.headers.get('x-diag-token') || '';
+  if (!env.DIAG_TOKEN || token !== env.DIAG_TOKEN) return json({ error: 'forbidden' }, 403, request, env);
+  return json(await dbStats(env), 200, request, env);
+}
+
 async function handleCreateSession(request, env, auth) {
   await ensureUserSchema(env);
   const id = 's_' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
   const now = Date.now();
   await env.DB.prepare('INSERT INTO sessions (id, title, created_at, updated_at, user_id) VALUES (?, ?, ?, ?, ?)').bind(id, '新对话', now, now, auth.uid).run();
+  await enforceSessionLimit(env, auth.uid, id);
   return json({ id, title: '新对话', created_at: now, updated_at: now }, 200, request, env);
 }
 async function handleDeleteSession(request, env, auth) {
@@ -4162,10 +4217,8 @@ async function handleDeleteSession(request, env, auth) {
   const id = url.pathname.split('/').pop();
   if (!id) return json({ error: '缺少 ID' }, 400, request, env);
   if (!(await assertSessionOwner(env, id, auth.uid))) return json({ error: '无权操作这个会话' }, 403, request, env);
-  await env.DB.batch([
-    env.DB.prepare('DELETE FROM messages WHERE session_id = ?').bind(id),
-    env.DB.prepare('DELETE FROM sessions WHERE id = ? AND user_id = ?').bind(id, auth.uid)
-  ]);
+  await dropSessionData(env, id);
+  await syncStorageStat(env);
   return json({ ok: true }, 200, request, env);
 }
 async function handleGetMessages(request, env, auth) {
@@ -4374,7 +4427,7 @@ async function insertAssistantMessage(env, sessionId, content, reasoning, toolCa
           env.DB.prepare('UPDATE storage_stats SET total_bytes = total_bytes + ? WHERE id = 1').bind(delta)
         ]);
         try { await env.DB.prepare('UPDATE agent_runs SET message_id = ?, updated_at = ? WHERE id = ?').bind(prev.id, now, rid).run(); } catch (e) {}
-        await purgeIfNeeded(env);
+        await purgeIfNeeded(env, false, sessionId);
         return prev.id;
       }
     }
@@ -4385,7 +4438,7 @@ async function insertAssistantMessage(env, sessionId, content, reasoning, toolCa
     if (rid && newId) {
       try { await env.DB.prepare('UPDATE agent_runs SET message_id = ?, updated_at = ? WHERE id = ?').bind(newId, now, rid).run(); } catch (e) {}
     }
-    await purgeIfNeeded(env);
+    await purgeIfNeeded(env, false, sessionId);
     return newId || 0;
   } catch (e) {
     // 老库没跑过迁移、或唯一索引撞车：退回原来的纯插入，绝不能因为幂等把回复弄丢
@@ -4395,7 +4448,7 @@ async function insertAssistantMessage(env, sessionId, content, reasoning, toolCa
         .bind(sessionId, 'assistant', content || '', reasoning || '', toolCallsJson || '[]', null, now, size, agentMode ? 1 : 0),
       env.DB.prepare(`UPDATE storage_stats SET total_bytes = total_bytes + ? WHERE id = 1`).bind(size)
     ]);
-    await purgeIfNeeded(env);
+    await purgeIfNeeded(env, false, sessionId);
     return 0;
   }
 }
@@ -4407,20 +4460,98 @@ async function insertMessage(env, sessionId, role, content, imageDataJson) {
       .bind(sessionId, role, content || '', '', '[]', imageDataJson || null, now, size),
     env.DB.prepare(`UPDATE storage_stats SET total_bytes = total_bytes + ? WHERE id = 1`).bind(size)
   ]);
-  await purgeIfNeeded(env);
+  await purgeIfNeeded(env, false, sessionId);
 }
-async function purgeIfNeeded(env) {
-  const row = await env.DB.prepare('SELECT total_bytes FROM storage_stats WHERE id = 1').first();
-  if (!row || row.total_bytes <= STORAGE_CAP) return;
-  while (true) {
-    const { results } = await env.DB.prepare(`SELECT id, size_bytes FROM messages ORDER BY created_at ASC LIMIT 1`).all();
-    if (!results || !results.length) break;
-    const oldest = results[0];
-    await env.DB.batch([
-      env.DB.prepare('DELETE FROM messages WHERE id = ?').bind(oldest.id),
-      env.DB.prepare('UPDATE storage_stats SET total_bytes = total_bytes - ? WHERE id = 1').bind(oldest.size_bytes),
-    ]);
-    const fresh = await env.DB.prepare('SELECT total_bytes FROM storage_stats WHERE id = 1').first();
-    if (!fresh || fresh.total_bytes <= STORAGE_TARGET) break;
+// 真实占用：messages 之外，agent_events 才是隐形大头（一次长任务几十上百行 JSON）
+async function dbStats(env) {
+  let msg = { n: 0, b: 0 };
+  let evt = { n: 0, b: 0 };
+  let ses = { n: 0 };
+  try { msg = (await env.DB.prepare('SELECT COUNT(*) AS n, COALESCE(SUM(size_bytes),0) AS b FROM messages').first()) || msg; } catch (e) {}
+  try { evt = (await env.DB.prepare('SELECT COUNT(*) AS n, COALESCE(SUM(LENGTH(data)),0) AS b FROM agent_events').first()) || evt; } catch (e) {}
+  try { ses = (await env.DB.prepare('SELECT COUNT(*) AS n FROM sessions').first()) || ses; } catch (e) {}
+  const messageBytes = Number(msg.b || 0);
+  const eventBytes = Number(evt.b || 0);
+  return {
+    bytes: messageBytes + eventBytes,
+    message_bytes: messageBytes,
+    event_bytes: eventBytes,
+    messages: Number(msg.n || 0),
+    events: Number(evt.n || 0),
+    sessions: Number(ses.n || 0),
+    cap: STORAGE_CAP, target: STORAGE_TARGET,
+  };
+}
+
+// 删掉一整条会话连同它的运行记录与事件流。返回释放的字节（估算）。
+async function dropSessionData(env, sessionId) {
+  if (!sessionId) return 0;
+  let freed = 0;
+  try {
+    const m = await env.DB.prepare('SELECT COALESCE(SUM(size_bytes),0) AS b FROM messages WHERE session_id = ?').bind(sessionId).first();
+    freed += Number((m && m.b) || 0);
+  } catch (e) {}
+  try {
+    const ev = await env.DB.prepare('SELECT COALESCE(SUM(LENGTH(data)),0) AS b FROM agent_events WHERE run_id IN (SELECT id FROM agent_runs WHERE session_id = ?)').bind(sessionId).first();
+    freed += Number((ev && ev.b) || 0);
+  } catch (e) {}
+  try { await env.DB.prepare('DELETE FROM agent_events WHERE run_id IN (SELECT id FROM agent_runs WHERE session_id = ?)').bind(sessionId).run(); } catch (e) {}
+  try { await env.DB.prepare('DELETE FROM agent_runs WHERE session_id = ?').bind(sessionId).run(); } catch (e) {}
+  try { await env.DB.prepare('DELETE FROM messages WHERE session_id = ?').bind(sessionId).run(); } catch (e) {}
+  try { await env.DB.prepare('DELETE FROM sessions WHERE id = ?').bind(sessionId).run(); } catch (e) {}
+  return freed;
+}
+
+async function syncStorageStat(env) {
+  try {
+    await env.DB.prepare('UPDATE storage_stats SET total_bytes = (SELECT COALESCE(SUM(size_bytes),0) FROM messages) WHERE id = 1').run();
+  } catch (e) {}
+}
+
+// 按“最久没有新消息的会话”整条淘汰，而不是抽掉中间某条消息——
+// 单条裁剪会把会话拦腰截断：用户点开看到的是没头没尾的回答，模型也失去上下文。
+let lastExactCheckAt = 0;
+async function purgeIfNeeded(env, force, protectId) {
+  // total_bytes 只统计 messages，agent_events 不在里面。所以每半小时无论如何做一次精确统计，
+  // 否则「消息不多、事件爆了」这种情况永远触发不到清理。
+  const nowTs = Date.now();
+  const needExact = !!force || nowTs - lastExactCheckAt > 30 * 60 * 1000;
+  if (!needExact) {
+    let fast = null;
+    try { fast = await env.DB.prepare('SELECT total_bytes FROM storage_stats WHERE id = 1').first(); } catch (e) {}
+    if (Number((fast && fast.total_bytes) || 0) <= STORAGE_SOFT) return null;
   }
+  lastExactCheckAt = nowTs;
+  // 事件流只是续跑和回放用的，跑完就没价值了：7 天前的一次清一批
+  try {
+    await env.DB.prepare('DELETE FROM agent_events WHERE rowid IN (SELECT rowid FROM agent_events WHERE created_at < ? LIMIT 2000)')
+      .bind(nowTs - 7 * 24 * 60 * 60 * 1000).run();
+  } catch (e) {}
+  let st = await dbStats(env);
+  if (!force && st.bytes <= STORAGE_CAP) return st;
+  let bytes = st.bytes;
+  let dropped = 0;
+  for (const pass of [0, 1]) {
+    if (bytes <= STORAGE_TARGET) break;
+    const { results } = await env.DB.prepare(
+      `SELECT s.id AS id, COALESCE(MAX(m.created_at), s.updated_at, s.created_at) AS last
+         FROM sessions s LEFT JOIN messages m ON m.session_id = s.id
+        GROUP BY s.id ORDER BY last ASC LIMIT 40`).all();
+    if (!results || !results.length) break;
+    const now = Date.now();
+    for (const row of results) {
+      // 第一遍放过最近一天还在用的会话；第二遍（仍然超标）才连它们一起清
+      if (row.id === protectId) continue; // 刚写入的会话不能自删
+      if (pass === 0 && now - Number(row.last || 0) < STORAGE_KEEP_MS) continue;
+      const freed = await dropSessionData(env, row.id);
+      bytes -= freed;
+      dropped++;
+      if (bytes <= STORAGE_TARGET) break;
+    }
+  }
+  await syncStorageStat(env);
+  if (dropped) console.log(`[storage] pruned ${dropped} sessions`);
+  st = await dbStats(env);
+  st.dropped = dropped;
+  return st;
 }
