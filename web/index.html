@@ -4,7 +4,7 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
 <title>YAONET</title>
-<meta name="yaonet-build" content="2026-12-06-1130">
+<meta name="yaonet-build" content="2026-12-06-1150">
 <link rel="icon" href="/favicon.ico" sizes="any">
 <link rel="apple-touch-icon" href="/apple-touch-icon.png">
 <link href="https://fonts.googleapis.com/css2?family=Manrope:wght@400;500;600;700;800&display=swap" rel="stylesheet">
@@ -138,7 +138,11 @@
   .step-line:hover { color: var(--text); }
   .step-line:hover .sl-arrow { transform: translateX(1px); }
   .step-line.running .sl-text { color: var(--accent); }
-  .step-line.error .sl-text { color: var(--danger); }
+  /* 外层步骤行不因失败而变红：红色只留在点开后的详情里，列表保持常态 */
+  .step-line.error .sl-text { color: var(--text-2); }
+  .step-line.think-line .sl-text { color: var(--text-3); }
+  .step-line.think-line { animation: breathe 1.8s ease-in-out infinite; }
+  .step-line.think-line.sealed { animation: none; }
   /* 抽屉里的思考折叠 */
   .think-fold { border-left: 2px solid var(--border-strong); padding-left: 12px; margin: 10px 0 6px; }
   .think-fold-head { display: flex; align-items: center; gap: 6px; color: var(--text-3); font-size: .84rem; cursor: pointer; user-select: none; }
@@ -2619,6 +2623,7 @@ async function runStream(aiIdx, searchEnabled, agentMode) {
   const agentStyle = !!agentMode;
   let mdEl = aiWrap.querySelector('.md');
   let stepGroup = null;   // agent 模式：当前这一行步骤（一段可能含多步）
+  let thinkLine = null;   // agent 模式：还没有工具时，思考先单独占一行（点开看全文）
   let pendingThink = '';  // agent 模式：还没挂到工具上的思考
   let pendingEntries = []; // agent 模式：正文之前的思考段（按出现顺序，一段一条）
   let pendingCurThink = null;
@@ -2631,16 +2636,46 @@ async function runStream(aiIdx, searchEnabled, agentMode) {
     actionsEl.before(d);
     return d;
   }
+  // agent 模式：工具还没来的那段思考，也先落成一行，点开是完整思考；
+  // 之后第一个工具到达时这一行会被复用作步骤行，不重复出两行。
+  function openThinkLine() {
+    if (stepGroup) return null;
+    if (!thinkLine) {
+      if (!acc.trim() && mdEl && !mdEl.textContent.replace('思考中', '').trim()) { mdEl.remove(); mdEl = null; }
+      const el = document.createElement('div');
+      el.className = 'step-line think-line enter';
+      el.innerHTML = `<span class="sl-text">正在思考…</span><span class="sl-arrow">›</span>`;
+      el.addEventListener('animationend', (e) => { if (e.target === el) el.classList.remove('enter'); });
+      el.onclick = () => showThinkDetail(String((currentReasoningBlock && currentReasoningBlock.text) || pendingThink || ''));
+      actionsEl.before(el);
+      thinkLine = el;
+    }
+    return thinkLine;
+  }
+  // 正文到来：思考行定稿成「思考」，后续思考段再新起一行
+  function sealThinkLine() {
+    if (!thinkLine) return;
+    thinkLine.classList.add('sealed');
+    thinkLine.querySelector('.sl-text').textContent = '思考';
+    thinkLine = null;
+  }
   // agent 模式：正文之前的连续步骤只占一行，点开看整段（状态/思考/每步细节）
   function openStep(block, idx) {
     clearTypingCursor(actionsEl.parentNode);
     if (!stepGroup) {
       if (!acc.trim() && mdEl && !mdEl.textContent.replace('思考中', '').trim()) { mdEl.remove(); mdEl = null; }
-      const el = document.createElement('div');
-      el.className = 'step-line running enter';
-      el.innerHTML = `<span class="sl-text"></span><span class="sl-arrow">›</span>`;
-      el.addEventListener('animationend', (e) => { if (e.target === el) el.classList.remove('enter'); });
-      actionsEl.before(el);
+      let el;
+      if (thinkLine) {
+        el = thinkLine; thinkLine = null;
+        el.classList.remove('think-line', 'sealed');
+        el.classList.add('running');
+      } else {
+        el = document.createElement('div');
+        el.className = 'step-line running enter';
+        el.innerHTML = `<span class="sl-text"></span><span class="sl-arrow">›</span>`;
+        el.addEventListener('animationend', (e) => { if (e.target === el) el.classList.remove('enter'); });
+        actionsEl.before(el);
+      }
       // entries 是这一行的完整时间线：思考段和工具按到达顺序排，思考夹在两步之间就显示在中间
       const g = { tools: [], think: '', entries: pendingEntries.slice(), curThink: null, el: el };
       el.onclick = () => {
@@ -2828,6 +2863,12 @@ async function runStream(aiIdx, searchEnabled, agentMode) {
                     pendingCurThink.text += o.reasoning;
                   }
                 }
+                const thinkEl = openThinkLine();
+                if (thinkEl) {
+                  const t = thinkEl.querySelector('.sl-text');
+                  if (t.textContent !== '正在思考…') t.textContent = '正在思考…';
+                  thinkEl.onclick = () => showThinkDetail(String((currentReasoningBlock && currentReasoningBlock.text) || ''));
+                }
                 scheduleLiveDrawerRefresh();   // 思考还在写，列表里的摘要也得跟着动
                 safeScrollToBottom();
               } else {
@@ -2952,6 +2993,7 @@ async function runStream(aiIdx, searchEnabled, agentMode) {
               // 正文开头 = 这一段步骤结束；后面的思考/工具会另起框，排在正文下面
               if (agentStyle) {
                 if (stepGroup) { stepGroup.el.classList.remove('running'); stepGroup = null; mdEl = newMd(); }
+                sealThinkLine();
                 pendingThink = ''; pendingEntries = []; pendingCurThink = null;
               } else if (tl) {
                 // 普通模式：一条消息只用一个思考容器。正文进来把当前这一截收起来，
