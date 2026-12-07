@@ -4,7 +4,7 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover, interactive-widget=resizes-content">
 <title>YAONET</title>
-<meta name="yaonet-build" content="2026-12-07-1501">
+<meta name="yaonet-build" content="2026-12-07-1502">
 <link rel="icon" href="/favicon.ico" sizes="any">
 <link rel="apple-touch-icon" href="/apple-touch-icon.png">
 <link href="https://fonts.googleapis.com/css2?family=Manrope:wght@400;500;600;700;800&display=swap" rel="stylesheet">
@@ -2905,6 +2905,19 @@ function stepTextOf(b) {
 // 放在顶层：实时流（runStream）和刷新续跑（resumeAgentRun）都要用。
 // 光标要贴在最后一段文字的末尾。直接 append 到 .md 上时，
 // 最后一个块级元素（p/li/pre）会把光标挤到下一行，出现一根孤零零的竖条。
+// 贴底跟随：只在「用户没往上滑」时把滚动条拽到底部。
+// 不能用「滚到底才算贴近」判断一次就定死——内容刚超过一屏时那个判断就永远不成立了。
+function stickFollow(el) {
+  if (!el) return;
+  if (el._stick === undefined) {
+    el._stick = true;
+    el.addEventListener('scroll', () => {
+      el._stick = el.scrollTop + el.clientHeight >= el.scrollHeight - 24;
+    }, { passive: true });
+  }
+  if (el._stick !== false) el.scrollTop = el.scrollHeight;
+}
+
 function attachCursor(md, cursor) {
   const last = md && md.lastElementChild;
   if (last && /^(P|LI|H1|H2|H3|H4|H5|H6|BLOCKQUOTE|PRE|TD|TH)$/.test(last.tagName)) {
@@ -3848,7 +3861,7 @@ async function runStream(aiIdx, searchEnabled, agentMode) {
       header.classList.toggle('open', open);
       seg.userPinned = open;
       seg.manual = true;   // 用户亲手点过：之后不再替他自动收起
-      if (open) { box.removeAttribute('data-collapsed-preview'); content.scrollTop = content.scrollHeight; }
+      if (open) { box.removeAttribute('data-collapsed-preview'); content._stick = true; content.scrollTop = content.scrollHeight; }
     });
     titleEl.textContent = title || '';
     tl = seg;
@@ -3856,6 +3869,7 @@ async function runStream(aiIdx, searchEnabled, agentMode) {
   }
   // 封口：定稿标题、取消 generating；后续再有步骤就开新框
   function sealTimeline(collapse) {
+    flushThinkBuf();
     clearTypingCursor(actionsEl.parentNode);
     if (!tl) return;
     tl.box.classList.remove('generating');
@@ -3897,12 +3911,29 @@ async function runStream(aiIdx, searchEnabled, agentMode) {
   const TYPE_FRAME = 45;       // 渲染节流（ms）：约 22fps，够顺滑又不至于每帧重建整段 DOM
   let currentReasoningBlock = null;
   let paintScheduled = 0;   // 上一次真正重绘的时间戳（节流用）
+  let thinkBuf = '', thinkBufSeg = null, thinkBufT = 0;   // 普通模式思考的写入缓冲
 
+  // 普通模式一次思考会有上百个 delta，每个都整段重设 textContent 会白掉一次排版。
+  // 这里攒 60ms，只把新长出来的字符拼到末尾，滚动跟着这次写入走。
+  function flushThinkBuf() {
+    if (thinkBufT) { clearTimeout(thinkBufT); thinkBufT = 0; }
+    const seg = thinkBufSeg, t = thinkBuf;
+    thinkBuf = ''; thinkBufSeg = null;
+    if (!seg || !t) return;
+    const box = seg.content && seg.content.lastElementChild;
+    const tEl = box && box.classList.contains('reasoning') ? box.querySelector('.block-text') : null;
+    if (tEl) tEl.appendChild(document.createTextNode(t));
+    seg.tail = ((seg.tail || '') + ' ' + t).replace(/\s+/g, ' ').slice(-40);
+    if (!seg.userPinned) seg.box.setAttribute('data-collapsed-preview', seg.tail);
+    stickFollow(seg.content);
+  }
+  function queueThink(seg, s) {
+    thinkBufSeg = seg; thinkBuf += s;
+    if (thinkBufT) return;
+    thinkBufT = setTimeout(flushThinkBuf, 60);
+  }
   function scrollTimelineToBottom() {
-    const c = tl && tl.content;
-    if (!c || !c.clientHeight) return;
-    const nearBottom = c.scrollTop + c.clientHeight >= c.scrollHeight - 48;
-    if (nearBottom) c.scrollTop = c.scrollHeight;
+    stickFollow(tl && tl.content);
   }
   // 只画 acc 的前 shownLen 个字符：服务端来多大块都先落进缓冲，再由打字机匀速吐
   function paintStream() {
@@ -4059,13 +4090,8 @@ async function runStream(aiIdx, searchEnabled, agentMode) {
                 seg.content.appendChild(el);
               }
               currentReasoningBlock.text += o.reasoning;
-              const lastBlock = seg.content.lastElementChild;
-              if (lastBlock && lastBlock.classList.contains('reasoning')) lastBlock.querySelector('.block-text').textContent = currentReasoningBlock.text;
-              if (!seg.userPinned) {
-                const preview = currentReasoningBlock.text.replace(/\s+/g, ' ').slice(-40);
-                seg.box.setAttribute('data-collapsed-preview', preview);
-              }
-              scrollTimelineToBottom(); safeScrollToBottom();
+              queueThink(seg, o.reasoning);
+              safeScrollToBottom();
               }
             }
 
@@ -4736,8 +4762,9 @@ function showStepsDetail(steps, think, opts) {
     uiPush('drawer-think');
     drawerSwap(() => {
       drawerBody.innerHTML = `<div class="think-detail-body"></div>`;
+      drawerBody._stick = true;   // 刚打开这一页，先按「跟到底」处理
       const tb = drawerBody.querySelector('.think-detail-body');
-      const typer = makeTextTyper((t) => { tb.textContent = t; });
+      const typer = makeTextTyper((t) => { tb.textContent = t; stickFollow(drawerBody); });
       tb._typer = typer;
       typer.set(txt);
       typer.flush();   // 打开这一刻已有的全文直接给，不从头再跑一遍
@@ -4999,7 +5026,7 @@ function showStepsDetail(steps, think, opts) {
       const txt = ent && ent.k === 'think' ? String(ent.text || '') : getThink();
       if (!body) return;
       if (body._typer) body._typer.set(txt);   // 还在写：一段一段补，别整段替换
-      else if (body.textContent !== txt) body.textContent = txt;
+      else if (body.textContent !== txt) { body.textContent = txt; stickFollow(drawerBody); }
     } else {
       renderList(null, true);
     }
@@ -5103,7 +5130,7 @@ function showThinkDetail(think, liveSrc) {
   drawerTitle.innerHTML = '思考过程';
   drawerBody.innerHTML = `<div class="think-fold open"><div class="think-fold-head"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg><span>思考</span></div><div class="think-fold-body"></div></div>`;
   const body = drawerBody.querySelector('.think-fold-body');
-  const typer = makeTextTyper((txt) => { body.textContent = txt; });
+  const typer = makeTextTyper((txt) => { body.textContent = txt; stickFollow(body); });
   const live = typeof liveSrc === 'function' && streaming;
   typer.set(live ? String(liveSrc() || '') : (typeof liveSrc === 'function' ? String(liveSrc() || '') : String(think || '')));
   typer.flush();   // 打开那一刻已经写出来的部分直接铺满，别重放
