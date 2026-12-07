@@ -691,7 +691,9 @@ export class AgentWorkflow extends WorkflowEntrypoint {
               await insertAssistantMessage(env, sessionId, body, rAcc || '',
                 JSON.stringify({ v: 2, tools: tCalls, timeline }), agentMode, runId);
             }
-          } catch (e) { console.log('[cancel] save failed:', (e && e.message) || e); }
+            finishLog({ stage: 'cancel', src: 'agent', run: logTag(runId), sid: logTag(sessionId), round,
+              tools: tCalls.length, acc: String(acc || '').length, think: String(rAcc || '').length, body: String(body || '').length });
+          } catch (e) { console.log('[cancel] save failed:', String((e && e.name) || 'Error')); }
           await emit({ done: true });
           await finishRun(env, runId, 'canceled');
           return { ok: false, canceled: true };
@@ -823,6 +825,9 @@ export class AgentWorkflow extends WorkflowEntrypoint {
           if (acc.trim() || rAcc.trim() || tCalls.length) {
             await insertAssistantMessage(env, sessionId, acc || '', rAcc || '', JSON.stringify({ v: 2, tools: tCalls, timeline }), agentMode, runId);
           }
+          finishLog({ stage: 'done', src: 'agent', run: logTag(runId), sid: logTag(sessionId), round,
+            finish: String((turn && turn.finishReason) || ''), tools: tCalls.length,
+            acc: String(acc || '').length, think: String(rAcc || '').length });
           await emit({ done: true });
           await finishRun(env, runId, 'done');
           return { ok: true, done: true, rounds: round + 1 };
@@ -969,6 +974,8 @@ export class AgentWorkflow extends WorkflowEntrypoint {
           if (acc.trim() || rAcc.trim() || tCalls.length) {
             await insertAssistantMessage(env, sessionId, acc || '', rAcc || '', JSON.stringify({ v: 2, tools: tCalls, timeline }), agentMode, runId);
           }
+          finishLog({ stage: 'budget', src: 'agent', run: logTag(runId), sid: logTag(sessionId), round,
+            fetch: __fetchCount, tools: tCalls.length, acc: String(acc || '').length, think: String(rAcc || '').length });
           await emit({ done: true });
           await finishRun(env, runId, 'done');
           return { ok: true, done: true, budgetExhausted: true, rounds: round + 1 };
@@ -978,6 +985,8 @@ export class AgentWorkflow extends WorkflowEntrypoint {
           // 拉起新的 AgentWorkflow 实例（新实例 = 新 invocation，外部请求额度从 0 起算）。
           // 注意：step.sleep 只是在当前 invocation 里阻塞，不会换 invocation，别指望它能清零额度。
           await emit({ yield: true, fetch: __fetchCount, round });
+          finishLog({ stage: 'yield', src: 'agent', run: logTag(runId), sid: logTag(sessionId), round,
+            fetch: __fetchCount, tools: tCalls.length, acc: String(acc || '').length });
           await saveRunState(env, runId, sessionId, {
             v: 1, runId, sessionId, model, searchEnabled, agentMode,
             messages: stripStateImages(convo), acc, rAcc, tCalls, timeline,
@@ -996,6 +1005,10 @@ export class AgentWorkflow extends WorkflowEntrypoint {
       const msg = (e && e.message) || String(e);
       // 租约已经被别的实例拿走：这里什么都不能写，否则会把正在跑的那次标成 error。
       if (msg === 'run_taken_over') return { ok: false, superseded: 'run_taken_over' };
+      // 只记错误类型和计数：message 里可能夹带上游 URL、路径或模型原文。
+      finishLog({ stage: 'error', src: 'agent', run: logTag(runId), sid: logTag(sessionId),
+        round, tools: tCalls.length, acc: String(acc || '').length, think: String(rAcc || '').length,
+        err: String((e && e.name) || 'Error'), ok: false });
       await emit({ error: msg });
       await emit({ done: true });
       await finishRun(env, runId, 'error');
@@ -1093,7 +1106,7 @@ export default {
             await insertAssistantMessage(env, r.session_id, a, ra,
               JSON.stringify({ v: 2, tools: Array.isArray(st.tCalls) ? st.tCalls : [], timeline: tl }), !!st.agentMode, r.id);
           }
-        } catch (e) { console.log('[cancel] state save failed:', (e && e.message) || e); }
+        } catch (e) { console.log('[cancel] state save failed:', String((e && e.name) || 'Error')); }
         const ctl = activeRuns.get(sid);
         if (!ctl) return json({ ok: true, reason: 'not_running', canceled_runs: canceledRuns });
         ctl.abort();
@@ -1108,7 +1121,7 @@ export default {
     if (path === '/api/agent/desktop' && request.method === 'GET') return withAuth(request, env, handleAgentDesktop);
     if (path === '/api/agent/run' && request.method === 'GET') return withAuth(request, env, handleAgentRunInfo);
     if (path === '/api/version' && request.method === 'GET') {
-      return json({ build: '2026-12-07-1521' });
+      return json({ build: '2026-12-07-2143' });
     }
     if (path === '/api/models' && request.method === 'GET') return handleModels(request, env);
     if (path === '/api/diag/tools' && request.method === 'GET') return handleDiagTools(request, env);
@@ -1125,6 +1138,7 @@ export default {
     if (path.startsWith('/api/sessions/') && request.method === 'DELETE') return withAuth(request, env, handleDeleteSession);
     if (path === '/api/me' && request.method === 'GET') return withAuth(request, env, handleMe);
     if (path === '/api/me/keys' && request.method === 'POST') return withAuth(request, env, handleUpdateKeys);
+    if (path === '/api/messages/delete' && request.method === 'POST') return withAuth(request, env, handleDeleteMessages);
     if (path === '/api/messages/sync' && request.method === 'GET') return withAuth(request, env, handleSyncMessages);
     if (path === '/api/messages/page' && request.method === 'GET') return withAuth(request, env, handleSyncMessages);
     if (path.startsWith('/api/messages') && request.method === 'GET') return withAuth(request, env, handleGetMessages);
@@ -1373,7 +1387,7 @@ async function handleTTS(request, env) {
     try {
       audio = await synthEdgeTts({ text, voice, rate });
     } catch (edgeErr) {
-      console.error('edge tts 失败，回退 google：', edgeErr.message);
+      console.error('edge tts 失败，回退 google：', String(edgeErr.name||'Error'));
       engine = 'google';
       try {
         audio = await synthGoogleTts({ text });
@@ -1443,7 +1457,7 @@ async function handleTTSStream(request, env) {
     try {
       await pumpEdgeWs({ ws, text, voice, rate, writer, signal: request.signal });
     } catch (e) {
-      console.error('TTS 流式合成失败：', e.message);
+      console.error('TTS 流式合成失败：', String(e.name||'Error'));
     } finally {
       try { await writer.close(); } catch (e) {}
     }
@@ -1673,7 +1687,7 @@ async function ensureInstaboxLease(env, trigger, box) {
 
       if (r.ok) {
         slot.at = Date.now();
-        console.log(`[instabox] lease ok machine=${mid} lease=${leaseName} ttl=${ttl} trigger=${trigger || '-'}`);
+        console.log(`[instabox] lease ok machine=${logTag(mid)} ttl=${ttl} trigger=${trigger || '-'}`);
         return { ok: true, via: 'lease', status: r.status, trigger: trigger || '', machine: mid, lease: leaseName, ttl };
       }
 
@@ -1690,7 +1704,7 @@ async function ensureInstaboxLease(env, trigger, box) {
       }
 
       slot.failAt = Date.now();
-      console.log(`[instabox] lease fail machine=${mid} status=${r.status} body=${r.text.slice(0, 120)}`);
+      console.log(`[instabox] lease fail machine=${logTag(mid)} status=${r.status} body_len=${String(r.text || '').length}`);
       return { ok: false, status: r.status, body: r.text.slice(0, 160) };
     } catch (e) {
       slot.failAt = Date.now();
@@ -1958,7 +1972,7 @@ async function cleanupAgentEvents(env, maxAgeMs = 7 * 24 * 60 * 60 * 1000) {
     const deleted = Number((res.meta && (res.meta.changes || res.meta.changed_rows)) || 0);
     if (deleted) console.log(`[agent-events-cleanup] deleted ${deleted} rows older than ${cutoff}`);
   } catch (e) {
-    console.log(`[agent-events-cleanup] ${(e && e.message) || e}`);
+    console.log(`[agent-events-cleanup] ${String((e && e.name) || 'Error')}`);
   }
 }
 
@@ -2005,7 +2019,7 @@ async function appendAgentEvent(env, runId, seq, obj) {
     await env.DB.prepare('INSERT OR REPLACE INTO agent_events (run_id, seq, data, created_at) VALUES (?, ?, ?, ?)')
       .bind(runId, seq, data, Date.now()).run();
   } catch (e) {
-    console.log(`[workflow-event] write failed: ${(e && e.message) || e}`);
+    console.log(`[workflow-event] write failed: ${String((e && e.name) || 'Error')}`);
   }
 }
 
@@ -2090,7 +2104,7 @@ async function streamWorkflowRun(runId, env) {
         }
       }
     } catch (e) {
-      console.log(`[workflow-stream] ${(e && e.message) || e}`);
+      console.log(`[workflow-stream] ${String((e && e.name) || 'Error')}`);
     } finally {
       busy = false;
     }
@@ -2343,6 +2357,8 @@ async function handleAgentResume(request, env, ctx) {
     if (acc.trim() || rAcc.trim() || tCalls.length) {
       await insertAssistantMessage(env, sessionId, acc || '', rAcc || '', JSON.stringify({ v: 2, tools: tCalls, timeline }), agentMode, runId);
     }
+    finishLog({ stage: 'done', src: 'workflow', run: logTag(runId), sid: logTag(sessionId),
+      tools: tCalls.length, acc: String(acc || '').length, think: String(rAcc || '').length });
     await finishRun(env, runId, 'done');
     return json({ ok: true, run_id: runId, done: true }, 200, request, env);
   } catch (e) {
@@ -2350,6 +2366,8 @@ async function handleAgentResume(request, env, ctx) {
       // 状态已经回到 waiting，下一个 WaitWorkflow 会再次回调。
       return json({ ok: true, run_id: runId, rescheduled: true }, 200, request, env);
     }
+    finishLog({ stage: 'error', src: 'workflow', run: logTag(runId), sid: logTag(sessionId),
+      tools: tCalls.length, acc: String(acc || '').length, err: String((e && e.name) || 'Error'), ok: false });
     await finishRun(env, runId, 'error');
     return json({ ok: false, run_id: runId, error: String((e && e.message) || e) }, 500, request, env);
   }
@@ -2496,7 +2514,7 @@ async function handleChat(request, env, auth, ctx) {
         if (!env.WAIT_WORKFLOW) throw new Error('WAIT_WORKFLOW binding missing');
         instance = await env.WAIT_WORKFLOW.create({ params: { runId, seconds } });
       } catch (e) {
-        console.log(`[durable-wait] create failed, fallback local: ${(e && e.message) || e}`);
+        console.log(`[durable-wait] create failed, fallback local: ${String((e && e.name) || 'Error')}`);
       }
       emit({ durableWait: { seconds, runId, workflowId: instance && instance.id } });
 
@@ -2554,7 +2572,7 @@ async function handleChat(request, env, auth, ctx) {
     } catch (e) {
       if (isRunSuperseded(e)) {
         // Workflow 回调已经接管这次运行，本连接直接退出，避免两边同时写库。
-        console.log(`[durable-wait] superseded run=${runId}`);
+        console.log(`[durable-wait] superseded run=${logTag(runId)}`);
       } else {
         let msg = isAbortError(e) ? (runCtl.signal.aborted ? '请求已取消' : '处理中断') : ((e && e.message) || '处理失败');
         emit({ error: msg });
@@ -2567,6 +2585,10 @@ async function handleChat(request, env, auth, ctx) {
         await insertAssistantMessage(env, sessionId, acc || '', rAcc || '', JSON.stringify({ v: 2, tools: tCalls, timeline }), agentMode, runId);
       }
       if (success && durableUsed) await finishRun(env, runId, 'done');
+      finishLog({ stage: success ? (durableUsed ? 'done' : 'stream-done') : 'stream-error', src: 'chat',
+        run: logTag(runId), sid: logTag(sessionId), tools: tCalls.length,
+        acc: String(acc || '').length, think: String(rAcc || '').length,
+        ok: !!success, aborted: runCtl.signal.aborted });
       await writeChain;
       emit({ done: true });
       await writeChain;
@@ -2672,7 +2694,7 @@ async function runAgent(messages, env, ctx, emit, signal, model, searchEnabled, 
     } catch (e) {
       // 上游若不接受图片输入，摘掉图片消息重试一次，并记住不要再发
       const hasImg = convo.some((m) => m && m._img);
-      console.log('[vision] completion failed: ' + ((e && e.message) || e) + ' hasImg=' + hasImg);
+      console.log('[vision] completion failed err=' + String((e && e.name) || 'Error') + ' hasImg=' + hasImg);
       if (hasImg) {
         visionOk = false;
         for (let i = convo.length - 1; i >= 0; i--) if (convo[i] && convo[i]._img) convo.splice(i, 1);
@@ -2684,7 +2706,7 @@ async function runAgent(messages, env, ctx, emit, signal, model, searchEnabled, 
     const { content, toolCalls, finishReason } = completion;
     // 记账：按字符估算（上游流式不返回 usage）。自带 key 的也记，只是不拦截。
     if (uid) chargeUserTokens(env, uid, estimateTokens(content) + 200);
-    console.log(`[agent] round=${round} finish=${finishReason} tools=${toolCalls.length} text=${String(content || '').slice(0, 80).replace(/\n/g, ' ')}`);
+    console.log(`[agent] round=${round} finish=${finishReason} tools=${toolCalls.length} text_len=${String(content || '').length} think_len=${String((completion && completion.reasoning) || '').length}`);
 
     if (!toolCalls.length) {
       if (finishReason === 'length') emit({ delta: '\n\n_（这一轮输出撞到长度上限，正文没生成完整；点重新生成可以再来一次。）_' });
@@ -3771,12 +3793,55 @@ function splitInlineImage(result) {
 async function withAuth(req, env, handler) { const a = await verifyAuth(req, env); if (!a) return json({ error: 'Unauthorized' }, 401, req, env); return handler(req, env, a); }
 function json(obj, status, req, env) { return new Response(JSON.stringify(obj), { status, headers: { ...corsHeaders(), 'Content-Type': 'application/json', 'Cache-Control': 'no-store' } }); }
 
+// 删消息：只删本会话里确实属于该用户的那些 id，顺手把释放的字节记进 storage_stats。
+// 分享是引用式的，所以这里不用去动 shares——那几条消息下一次被打开时自然显示"已删除"。
+async function handleDeleteMessages(request, env) {
+  return withAuth(request, env, async (req, env, auth) => {
+    let body = {};
+    try { body = await req.json(); } catch (e) {}
+    const sid = String(body.session_id || '');
+    const ids = Array.isArray(body.ids) ? body.ids.map((x) => Number(x)).filter(Number.isFinite) : [];
+    if (!sid || !ids.length) return json({ error: '缺少参数' }, 400, req, env);
+    if (!(await assertSessionOwner(env, sid, auth && auth.uid))) {
+      return json({ error: '无权操作这个会话' }, 403, req, env);
+    }
+    const gone = [];
+    let freed = 0;
+    for (let i = 0; i < ids.length; i += 80) {
+      const chunk = ids.slice(i, i + 80);
+      let rows = [];
+      try {
+        const r = await env.DB.prepare(
+          `SELECT id, size_bytes FROM messages WHERE session_id = ? AND id IN (${chunk.map(() => '?').join(',')})`
+        ).bind(sid, ...chunk).all();
+        rows = r.results || [];
+      } catch (e) {}
+      if (!rows.length) continue;
+      for (const r of rows) freed += Number(r.size_bytes || 0);
+      try {
+        await env.DB.prepare(
+          `DELETE FROM messages WHERE session_id = ? AND id IN (${chunk.map(() => '?').join(',')})`
+        ).bind(sid, ...chunk).run();
+      } catch (e) {}
+      gone.push(...rows.map((r) => Number(r.id)));
+    }
+    if (freed) {
+      try { await env.DB.prepare('UPDATE storage_stats SET total_bytes = MAX(0, total_bytes - ?) WHERE id = 1').bind(freed).run(); } catch (e) {}
+    }
+    return json({ deleted: gone, freed_bytes: freed }, 200, req, env);
+  });
+}
+
 // ===== 分享短链 =====
 // 只存纯文本、只活 24 小时或 7 天，过期就删。表很轻：一段 1KB 的回复 ≈ 10 行索引之外的数据。
 const SHARE_MAX_LEN = 32 * 1024;
 const SHARE_MIN_MINUTES = 1;
 const SHARE_MAX_MINUTES = 7 * 24 * 60;
 const SHARE_PER_USER = 50;
+// 引用式分享：正文不复制进 shares，只记 message id，读取时回 messages 表捞。
+// 好处是删了消息链接自然缺内容、全删就当场作废，s 表里只留 9 位 slug + 一串 id。
+const SHARE_MAX_ITEMS = 300;
+const SHARE_IMG_BUDGET = 700 * 1024;
 let shareSchemaReady = false;
 async function ensureShareTable(env) {
   if (shareSchemaReady) return;
@@ -3786,12 +3851,13 @@ async function ensureShareTable(env) {
     user_id TEXT,
     session_id TEXT,
     message_id INTEGER,
+    message_ids TEXT,
     created_at INTEGER NOT NULL,
     expires_at INTEGER NOT NULL,
     hits INTEGER NOT NULL DEFAULT 0
   )`).run();
   // 早先建过的表没有关联列，补上；删会话时靠 session_id 级联清
-  for (const col of ['session_id TEXT', 'message_id INTEGER']) {
+  for (const col of ['session_id TEXT', 'message_id INTEGER', 'message_ids TEXT']) {
     try { await env.DB.prepare(`ALTER TABLE shares ADD COLUMN ${col}`).run(); } catch (e) {}
   }
   try { await env.DB.prepare('CREATE INDEX IF NOT EXISTS idx_shares_exp ON shares (expires_at)').run(); } catch (e) {}
@@ -3809,9 +3875,15 @@ async function handleShareCreate(request, env) {
   return withAuth(request, env, async (req, env, auth) => {
     let body = {};
     try { body = await req.json(); } catch (e) {}
+    const uid = (auth && auth.uid) || '';
+    const sid = String(body.session_id || '');
+    let ids = Array.isArray(body.message_ids)
+      ? body.message_ids.map((x) => Number(x)).filter(Number.isFinite)
+      : [];
+    ids = ids.slice(0, SHARE_MAX_ITEMS);
     const raw = String(body.text || '');
-    if (!raw.trim()) return json({ error: '内容为空' }, 400, req, env);
-    const text = raw.length > SHARE_MAX_LEN ? raw.slice(0, SHARE_MAX_LEN) : raw;
+    if (!ids.length && !raw.trim()) return json({ error: '内容为空' }, 400, req, env);
+    if (ids.length && !sid) return json({ error: '缺少 session_id' }, 400, req, env);
     // 时长粒度到分钟：1 分钟 ~ 7 天；老客户端传 ttl 也能认
     let minutes = Number(body.minutes);
     if (!Number.isFinite(minutes) || minutes <= 0) {
@@ -3819,19 +3891,34 @@ async function handleShareCreate(request, env) {
     }
     minutes = Math.round(Math.min(SHARE_MAX_MINUTES, Math.max(SHARE_MIN_MINUTES, minutes)));
     const ttlMs = minutes * 60 * 1000;
-    const sid = String(body.session_id || '');
     const mid = Number(body.message_id);
     const now = Date.now();
     await ensureShareTable(env);
-    if (sid && !(await assertSessionOwner(env, sid, auth && auth.uid))) {
+    if (sid && !(await assertSessionOwner(env, sid, uid))) {
       return json({ error: '无权分享这个会话' }, 403, req, env);
     }
+    // 只认这个会话里真实存在的 id，别的 id 一律不写进去
+    if (ids.length) {
+      const found = [];
+      for (let i = 0; i < ids.length; i += 80) {
+        const chunk = ids.slice(i, i + 80);
+        try {
+          const r = await env.DB.prepare(
+            `SELECT id FROM messages WHERE session_id = ? AND id IN (${chunk.map(() => '?').join(',')})`
+          ).bind(sid, ...chunk).all();
+          found.push(...(r.results || []).map((x) => Number(x.id)));
+        } catch (e) {}
+      }
+      if (found.length !== ids.length) return json({ error: '有消息不存在，或者已经被删了' }, 400, req, env);
+    }
+    const text = ids.length ? '' : (raw.length > SHARE_MAX_LEN ? raw.slice(0, SHARE_MAX_LEN) : raw);
+    const idsJson = ids.length ? JSON.stringify(ids) : null;
     // 懒清理：每次生成顺手把过期的删掉，不另开定时任务
     try { await env.DB.prepare('DELETE FROM shares WHERE expires_at < ?').bind(now).run(); } catch (e) {}
     let active = 0;
     try {
       const r = await env.DB.prepare('SELECT COUNT(*) AS c FROM shares WHERE user_id = ? AND expires_at > ?')
-        .bind((auth && auth.uid) || '', now).first();
+        .bind(uid, now).first();
       active = Number((r && r.c) || 0);
     } catch (e) {}
     if (active >= SHARE_PER_USER) return json({ error: '同时存在的分享太多了，等旧的过期再加' }, 429, req, env);
@@ -3839,33 +3926,108 @@ async function handleShareCreate(request, env) {
     for (let i = 0; i < 5 && !slug; i++) {
       const cand = shareSlug();
       try {
-        await env.DB.prepare('INSERT INTO shares (slug, text, user_id, session_id, message_id, created_at, expires_at, hits) VALUES (?, ?, ?, ?, ?, ?, ?, 0)')
-          .bind(cand, text, (auth && auth.uid) || '', sid || null, Number.isFinite(mid) ? mid : null, now, now + ttlMs).run();
+        await env.DB.prepare('INSERT INTO shares (slug, text, user_id, session_id, message_id, message_ids, created_at, expires_at, hits) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0)')
+          .bind(cand, text, uid, sid || null, ids.length === 1 ? ids[0] : (Number.isFinite(mid) ? mid : null),
+            idsJson, now, now + ttlMs).run();
         slug = cand;
-      } catch (e) {}
+      } catch (e) {
+        // 老表没有 message_ids 列：补上再重试，别让用户第一次点分享就 500
+        if (/no such column|message_ids/i.test(String((e && e.message) || ''))) {
+          try { await env.DB.prepare('ALTER TABLE shares ADD COLUMN message_ids TEXT').run(); } catch (e2) {}
+        }
+      }
     }
     if (!slug) return json({ error: '生成失败，请重试' }, 500, req, env);
     return json({
       slug,
       url: 'https://ai.yaonet.de5.net/s/' + slug,
       expires_at: now + ttlMs,
-      minutes
+      minutes,
+      items: ids.length || undefined
     }, 200, req, env);
   });
+}
+
+async function fetchMessagesByIds(env, ids) {
+  const uniq = ids.filter((v, i) => ids.indexOf(v) === i);
+  const out = [];
+  for (let i = 0; i < uniq.length; i += 80) {
+    const chunk = uniq.slice(i, i + 80);
+    try {
+      const { results } = await env.DB.prepare(
+        `SELECT id, role, content, image_data, agent_mode FROM messages WHERE id IN (${chunk.map(() => '?').join(',')})`
+      ).bind(...chunk).all();
+      out.push(...(results || []));
+    } catch (e) {}
+  }
+  return out;
 }
 async function handleShareGet(slug, request, env) {
   if (!/^[a-z2-9]{6,16}$/.test(slug)) return json({ error: 'not_found' }, 404, request, env);
   await ensureShareTable(env);
   let row = null;
-  try { row = await env.DB.prepare('SELECT text, created_at, expires_at FROM shares WHERE slug = ?').bind(slug).first(); } catch (e) {}
+  try {
+    row = await env.DB.prepare('SELECT text, message_ids, created_at, expires_at FROM shares WHERE slug = ?').bind(slug).first();
+  } catch (e) {
+    // 列还没补上：补一次再查，老链接不能因为这次升级打不开
+    try { await env.DB.prepare('ALTER TABLE shares ADD COLUMN message_ids TEXT').run(); } catch (e2) {}
+    try {
+      row = await env.DB.prepare('SELECT text, message_ids, created_at, expires_at FROM shares WHERE slug = ?').bind(slug).first();
+    } catch (e3) {}
+  }
   if (!row) return json({ error: 'not_found' }, 404, request, env);
   if (Number(row.expires_at) < Date.now()) {
     try { await env.DB.prepare('DELETE FROM shares WHERE slug = ?').bind(slug).run(); } catch (e) {}
     return json({ error: 'expired' }, 410, request, env);
   }
   env.DB.prepare('UPDATE shares SET hits = hits + 1 WHERE slug = ?').bind(slug).run().catch(() => {});
+  let ids = [];
+  try {
+    const parsed = JSON.parse(row.message_ids || '[]');
+    if (Array.isArray(parsed)) ids = parsed.map((x) => Number(x)).filter(Number.isFinite);
+  } catch (e) {}
+  if (ids.length) {
+    const rows = await fetchMessagesByIds(env, ids);
+    const byId = new Map(rows.map((r) => [Number(r.id), r]));
+    let budget = SHARE_IMG_BUDGET;
+    const msgs = ids.map((id) => {
+      const r = byId.get(Number(id));
+      // 消息被删了：不塌陷、不空白，占一行"此条已删除"
+      if (!r) return { id, deleted: true };
+      let images = [];
+      if (r.image_data) {
+        try {
+          const p = JSON.parse(r.image_data);
+          images = Array.isArray(p) ? p : [r.image_data];
+        } catch (e) { images = [r.image_data]; }
+      }
+      images = images.filter((x) => typeof x === 'string' && x).slice(0, 4);
+      const kept = [];
+      for (const src of images) {
+        if (src.length > budget) continue;
+        budget -= src.length;
+        kept.push(src);
+      }
+      return {
+        id,
+        role: r.role === 'user' ? 'user' : 'assistant',
+        text: r.content || '',
+        images: kept,
+        agent: !!r.agent_mode
+      };
+    });
+    if (!msgs.some((m) => !m.deleted)) {
+      // 一条都不剩：这条链接当场作废，不用等过期
+      return json({ error: 'gone' }, 404, request, env);
+    }
+    return json({
+      kind: 'thread', v: 3, messages: msgs,
+      created_at: row.created_at, expires_at: row.expires_at
+    }, 200, request, env);
+  }
   return json({ text: row.text, created_at: row.created_at, expires_at: row.expires_at }, 200, request, env);
 }
+
 function corsHeaders() { return { 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Methods': 'GET, POST, OPTIONS, DELETE', 'Access-Control-Allow-Headers': 'Content-Type, Authorization' }; }
 function sseHeaders() { return { ...corsHeaders(), 'Content-Type': 'text/event-stream; charset=utf-8', 'Connection': 'keep-alive' }; }
 function abortError() { const e = new Error('Abort'); e.name = 'AbortError'; return e; }
@@ -4368,7 +4530,7 @@ async function enforceSessionLimit(env, uid, keepId) {
     ).bind(uid, keepId || '', n - MAX_SESSIONS_PER_USER).all();
     for (const r of results || []) await dropSessionData(env, r.id);
     await syncStorageStat(env);
-  } catch (e) { console.log('[storage] session limit failed:', (e && e.message) || e); }
+  } catch (e) { console.log('[storage] session limit failed:', String((e && e.name) || 'Error')); }
 }
 
 let lastBriefSyncAt = 0;
@@ -4640,6 +4802,26 @@ async function ensureAgentModeColumn(env) {
 // 模型偶尔会把“后端怎么分段续跑”写进给用户看的正文（“请稍候，系统将自动进入下一段继续操作”）。
 // 这对用户没有任何信息量，属于内部机制泄漏；落库前按句剥掉，前端渲染还有一份同样的兜底。
 const INTERNAL_TALK_RE = /((系统|后台|平台|本段|本次运行).{0,16}(下一段|下一轮|切段|续跑|请求上限|子请求|自动进入|自动切换)|(下一段|下一轮).{0,10}(继续|接着|自动)|请稍候.{0,14}(系统|下一段))/;
+
+// ── 结构化诊断日志（脱敏）──────────────────────────────────────────────
+// 只输出状态、计数和 8 位短标识，永远不带：正文、思考、工具参数/结果、提示词、
+// 文件路径、用户名、UID、IP。run/sid 只是随机 ID 的前缀，用于同一次执行串联。
+const LOG_FIELDS = ['stage', 'src', 'run', 'sid', 'round', 'finish', 'tools', 'acc', 'think', 'body', 'fetch', 'ms', 'ok', 'aborted', 'err'];
+function logTag(id) {
+  return String(id || '').replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 8) || '-';
+}
+function finishLog(fields) {
+  try {
+    const out = {};
+    for (const k of LOG_FIELDS) {
+      const v = fields && fields[k];
+      if (v === undefined || v === null) continue;
+      out[k] = (typeof v === 'number' || typeof v === 'boolean') ? v : String(v).slice(0, 24);
+    }
+    console.log('[finish] ' + JSON.stringify(out));
+  } catch (e) { /* 日志失败不影响主流程 */ }
+}
+
 function stripInternalTalk(text) {
   if (!text) return text;
   const kept = String(text).split(/(?<=[。！？!?；;\n])/).filter((s) => !INTERNAL_TALK_RE.test(s));
@@ -4706,7 +4888,7 @@ async function insertAssistantMessage(env, sessionId, content, reasoning, toolCa
     return newId || 0;
   } catch (e) {
     // 老库没跑过迁移、或唯一索引撞车：退回原来的纯插入，绝不能因为幂等把回复弄丢
-    console.log('[insert] idempotent path failed, fallback:', (e && e.message) || e);
+    console.log('[insert] idempotent path failed err=' + String((e && e.name) || 'Error'));
     await env.DB.batch([
       env.DB.prepare(`INSERT INTO messages (session_id, role, content, reasoning_content, tool_calls, image_data, created_at, size_bytes, agent_mode) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`)
         .bind(sessionId, 'assistant', content || '', reasoning || '', toolCallsJson || '[]', null, now, size, agentMode ? 1 : 0),
@@ -4762,7 +4944,7 @@ async function dropSessionData(env, sessionId) {
   try { await env.DB.prepare('DELETE FROM agent_events WHERE run_id IN (SELECT id FROM agent_runs WHERE session_id = ?)').bind(sessionId).run(); } catch (e) {}
   try { await env.DB.prepare('DELETE FROM agent_runs WHERE session_id = ?').bind(sessionId).run(); } catch (e) {}
   try {
-    const sh = await env.DB.prepare('SELECT COALESCE(SUM(LENGTH(text)),0) AS b FROM shares WHERE session_id = ?').bind(sessionId).first();
+    const sh = await env.DB.prepare("SELECT COALESCE(SUM(LENGTH(text) + LENGTH(COALESCE(message_ids,''))),0) AS b FROM shares WHERE session_id = ?").bind(sessionId).first();
     freed += Number((sh && sh.b) || 0);
   } catch (e) {}
   try { await env.DB.prepare('DELETE FROM shares WHERE session_id = ?').bind(sessionId).run(); } catch (e) {}
@@ -4816,7 +4998,7 @@ async function putShot(env, runId, mime, data, bytes, width, height) {
     } catch (e) { /* 缓存不可用就只靠内存 */ }
     return id;
   } catch (e) {
-    console.log('[shot] put failed:', (e && e.message) || e);
+    console.log('[shot] put failed:', String((e && e.name) || 'Error'));
     return '';
   }
 }
