@@ -1060,6 +1060,10 @@ export default {
     if (path === '/api/diag/db' && request.method === 'GET') return handleDiagDb(request, env);
     if (path === '/api/diag/events' && request.method === 'GET') return handleDiagEvents(request, env);
     if (path === '/api/diag/trim_images' && request.method === 'POST') return handleDiagTrimImages(request, env);
+    if (path === '/api/share' && request.method === 'POST') return handleShareCreate(request, env);
+    if (path.startsWith('/api/share/') && request.method === 'GET') {
+      return handleShareGet(decodeURIComponent(path.slice('/api/share/'.length)).replace(/\/$/, ''), request, env);
+    }
     if (path === '/api/chat/cancel' && request.method === 'POST') {
       return withAuth(request, env, async (req, env, auth) => {
         let b = {};
@@ -1104,7 +1108,7 @@ export default {
     if (path === '/api/agent/desktop' && request.method === 'GET') return withAuth(request, env, handleAgentDesktop);
     if (path === '/api/agent/run' && request.method === 'GET') return withAuth(request, env, handleAgentRunInfo);
     if (path === '/api/version' && request.method === 'GET') {
-      return json({ build: '2026-12-07-1506' });
+      return json({ build: '2026-12-07-1507' });
     }
     if (path === '/api/models' && request.method === 'GET') return handleModels(request, env);
     if (path === '/api/diag/tools' && request.method === 'GET') return handleDiagTools(request, env);
@@ -3766,6 +3770,85 @@ function splitInlineImage(result) {
 }
 async function withAuth(req, env, handler) { const a = await verifyAuth(req, env); if (!a) return json({ error: 'Unauthorized' }, 401, req, env); return handler(req, env, a); }
 function json(obj, status, req, env) { return new Response(JSON.stringify(obj), { status, headers: { ...corsHeaders(), 'Content-Type': 'application/json', 'Cache-Control': 'no-store' } }); }
+
+// ===== 分享短链 =====
+// 只存纯文本、只活 24 小时或 7 天，过期就删。表很轻：一段 1KB 的回复 ≈ 10 行索引之外的数据。
+const SHARE_MAX_LEN = 32 * 1024;
+const SHARE_TTL_24H = 24 * 3600 * 1000;
+const SHARE_TTL_7D = 7 * 24 * 3600 * 1000;
+const SHARE_PER_USER = 50;
+let shareSchemaReady = false;
+async function ensureShareTable(env) {
+  if (shareSchemaReady) return;
+  await env.DB.prepare(`CREATE TABLE IF NOT EXISTS shares (
+    slug TEXT PRIMARY KEY,
+    text TEXT NOT NULL,
+    user_id TEXT,
+    created_at INTEGER NOT NULL,
+    expires_at INTEGER NOT NULL,
+    hits INTEGER NOT NULL DEFAULT 0
+  )`).run();
+  try { await env.DB.prepare('CREATE INDEX IF NOT EXISTS idx_shares_exp ON shares (expires_at)').run(); } catch (e) {}
+  shareSchemaReady = true;
+}
+function shareSlug() {
+  const abc = 'abcdefghijkmnpqrstuvwxyz23456789';
+  const buf = new Uint8Array(9);
+  crypto.getRandomValues(buf);
+  let out = '';
+  for (let i = 0; i < 9; i++) out += abc[buf[i] % abc.length];
+  return out;
+}
+async function handleShareCreate(request, env) {
+  return withAuth(request, env, async (req, env, auth) => {
+    let body = {};
+    try { body = await req.json(); } catch (e) {}
+    const raw = String(body.text || '');
+    if (!raw.trim()) return json({ error: '内容为空' }, 400, req, env);
+    const text = raw.length > SHARE_MAX_LEN ? raw.slice(0, SHARE_MAX_LEN) : raw;
+    const ttl = body.ttl === '7d' ? SHARE_TTL_7D : SHARE_TTL_24H;
+    const now = Date.now();
+    await ensureShareTable(env);
+    // 懒清理：每次生成顺手把过期的删掉，不另开定时任务
+    try { await env.DB.prepare('DELETE FROM shares WHERE expires_at < ?').bind(now).run(); } catch (e) {}
+    let active = 0;
+    try {
+      const r = await env.DB.prepare('SELECT COUNT(*) AS c FROM shares WHERE user_id = ? AND expires_at > ?')
+        .bind((auth && auth.uid) || '', now).first();
+      active = Number((r && r.c) || 0);
+    } catch (e) {}
+    if (active >= SHARE_PER_USER) return json({ error: '同时存在的分享太多了，等旧的过期再加' }, 429, req, env);
+    let slug = '';
+    for (let i = 0; i < 5 && !slug; i++) {
+      const cand = shareSlug();
+      try {
+        await env.DB.prepare('INSERT INTO shares (slug, text, user_id, created_at, expires_at, hits) VALUES (?, ?, ?, ?, ?, 0)')
+          .bind(cand, text, (auth && auth.uid) || '', now, now + ttl).run();
+        slug = cand;
+      } catch (e) {}
+    }
+    if (!slug) return json({ error: '生成失败，请重试' }, 500, req, env);
+    return json({
+      slug,
+      url: 'https://ai.yaonet.de5.net/s/' + slug,
+      expires_at: now + ttl,
+      ttl: ttl === SHARE_TTL_7D ? '7d' : '24h'
+    }, 200, req, env);
+  });
+}
+async function handleShareGet(slug, request, env) {
+  if (!/^[a-z2-9]{6,16}$/.test(slug)) return json({ error: 'not_found' }, 404, request, env);
+  await ensureShareTable(env);
+  let row = null;
+  try { row = await env.DB.prepare('SELECT text, created_at, expires_at FROM shares WHERE slug = ?').bind(slug).first(); } catch (e) {}
+  if (!row) return json({ error: 'not_found' }, 404, request, env);
+  if (Number(row.expires_at) < Date.now()) {
+    try { await env.DB.prepare('DELETE FROM shares WHERE slug = ?').bind(slug).run(); } catch (e) {}
+    return json({ error: 'expired' }, 410, request, env);
+  }
+  env.DB.prepare('UPDATE shares SET hits = hits + 1 WHERE slug = ?').bind(slug).run().catch(() => {});
+  return json({ text: row.text, created_at: row.created_at, expires_at: row.expires_at }, 200, request, env);
+}
 function corsHeaders() { return { 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Methods': 'GET, POST, OPTIONS, DELETE', 'Access-Control-Allow-Headers': 'Content-Type, Authorization' }; }
 function sseHeaders() { return { ...corsHeaders(), 'Content-Type': 'text/event-stream; charset=utf-8', 'Connection': 'keep-alive' }; }
 function abortError() { const e = new Error('Abort'); e.name = 'AbortError'; return e; }

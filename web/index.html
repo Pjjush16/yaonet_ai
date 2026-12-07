@@ -4,7 +4,8 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover, interactive-widget=resizes-content">
 <title>YAONET</title>
-<meta name="yaonet-build" content="2026-12-07-1506">
+<script>(function(){try{if(/^\/s\/[a-z2-9]{6,16}\/?$/.test(location.pathname))document.documentElement.classList.add('share-mode');}catch(e){}})();</script>
+<meta name="yaonet-build" content="2026-12-07-1507">
 <link rel="icon" href="/favicon.ico" sizes="any">
 <link rel="apple-touch-icon" href="/apple-touch-icon.png">
 <link href="https://fonts.googleapis.com/css2?family=Manrope:wght@400;500;600;700;800&display=swap" rel="stylesheet">
@@ -746,6 +747,48 @@
   @media (prefers-reduced-motion: reduce){
     *,*::before,*::after{animation-duration:.01ms!important;animation-iteration-count:1!important;transition-duration:.01ms!important}
   }
+
+/* ===== 分享短链：选择时长的小面板 ===== */
+.share-sheet{position:fixed;inset:0;z-index:2800;display:flex;align-items:flex-end;justify-content:center;opacity:0;pointer-events:none;transition:opacity .18s ease}
+.share-sheet.show{opacity:1;pointer-events:auto}
+.ss-backdrop{position:absolute;inset:0;background:rgba(0,0,0,.34)}
+.ss-panel{position:relative;width:100%;max-width:480px;background:var(--surface);border-radius:20px 20px 0 0;padding:0 0 calc(18px + env(safe-area-inset-bottom));transform:translateY(22px);transition:transform .26s cubic-bezier(.22,1,.36,1);box-shadow:0 -8px 32px rgba(0,0,0,.18)}
+.share-sheet.show .ss-panel{transform:none}
+.ss-head{display:flex;align-items:center;justify-content:space-between;padding:15px 18px 6px}
+.ss-head b{font-size:.98rem;color:var(--text)}
+.ss-x{border:none;background:none;color:var(--text-3);width:30px;height:30px;font-size:1rem;cursor:pointer;border-radius:8px}
+.ss-body{padding:2px 14px 6px}
+.ss-note{margin:0 4px 12px;font-size:.82rem;line-height:1.65;color:var(--text-3)}
+.ss-opt{width:100%;display:flex;align-items:center;justify-content:space-between;gap:12px;padding:13px 14px;margin-bottom:8px;border:1px solid var(--border);background:var(--bg);border-radius:12px;text-align:left;cursor:pointer;color:var(--text);font:inherit;transition:transform .12s ease,background .15s ease}
+.ss-opt:active{transform:scale(.985)}
+.ss-opt div{display:flex;flex-direction:column;gap:2px}
+.ss-opt b{font-size:.92rem;font-weight:600}
+.ss-opt small{font-size:.76rem;color:var(--text-3)}
+.ss-arrow{color:var(--text-3);font-size:1rem}
+.ss-result{padding:2px 2px 4px}
+.ss-link{display:block;padding:11px 12px;border:1px dashed var(--border);border-radius:10px;background:var(--bg);font-size:.82rem;color:var(--text-2);word-break:break-all;line-height:1.5}
+.ss-acts{display:flex;gap:8px;margin-top:10px}
+.ss-btn{flex:1;height:40px;border-radius:10px;border:1px solid var(--border);background:var(--bg);color:var(--text);font:inherit;font-size:.88rem;cursor:pointer;transition:transform .12s ease}
+.ss-btn:active{transform:scale(.97)}
+.ss-btn.primary{background:var(--accent);color:#fff;border-color:var(--accent)}
+.ss-exp{margin-top:9px;font-size:.76rem;color:var(--text-3);text-align:center;padding-bottom:4px}
+
+/* ===== 分享只读页 ===== */
+html.share-mode #loginScreen,html.share-mode #appScreen{display:none!important}
+html.share-mode .sidebar,html.share-mode .main-header{display:none!important}
+html.share-mode #shareView{display:block}
+#shareView{display:none;min-height:100dvh;background:var(--bg)}
+.sv-head{position:sticky;top:0;display:flex;align-items:center;gap:9px;padding:12px 18px;background:var(--bg);border-bottom:1px solid var(--border);z-index:10}
+.sv-logo{width:24px;height:24px;border-radius:6px;background:var(--accent);color:var(--bg);display:grid;place-items:center;font-weight:800;font-size:.72rem}
+.sv-name{font-size:.86rem;font-weight:600;color:var(--text)}
+.sv-tag{margin-left:auto;font-size:.72rem;color:var(--text-3);border:1px solid var(--border);border-radius:999px;padding:3px 9px}
+.sv-main{max-width:680px;margin:0 auto;padding:16px 16px 44px}
+.sv-meta{font-size:.76rem;color:var(--text-3);margin-bottom:10px;padding-left:2px}
+.sv-body{background:var(--surface);border:1px solid var(--border);border-radius:14px;padding:16px;color:var(--text);box-shadow:0 1px 3px rgba(0,0,0,.03)}
+.sv-foot{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-top:16px;padding:0 2px}
+.sv-exp{font-size:.76rem;color:var(--text-3)}
+.sv-open{display:inline-flex;align-items:center;justify-content:center;gap:6px;height:38px;padding:0 20px;border-radius:10px;background:var(--accent);color:#fff;font-size:.85rem;text-decoration:none;flex-shrink:0;white-space:nowrap}
+.sv-empty{margin:0;color:var(--text-3);font-size:.9rem;line-height:1.7}
 </style>
 </head>
 <body>
@@ -905,6 +948,14 @@
 </div>
 <div class="mini-toast" id="miniToast"></div>
 
+<div class="share-sheet" id="shareSheet" hidden>
+  <div class="ss-backdrop" data-ss="close"></div>
+  <div class="ss-panel" role="dialog" aria-modal="true" aria-label="分享这条消息">
+    <div class="ss-head"><b>分享这条消息</b><button class="ss-x" data-ss="close" type="button" aria-label="关闭">✕</button></div>
+    <div class="ss-body" id="ssBody"></div>
+  </div>
+</div>
+
 <div class="lightbox" id="lightbox" hidden></div>
 <div class="live-desktop" id="liveDesktop" hidden>
   <div class="live-bar">
@@ -938,6 +989,21 @@
   <div id="panelBody" style="background:var(--surface);width:100%;max-width:540px;max-height:88%;overflow:auto;border-radius:18px 18px 0 0;padding:20px 18px calc(20px + env(safe-area-inset-bottom));border-top:1px solid var(--border)"></div>
 </div>
 
+<div id="shareView">
+  <div class="sv-head">
+    <div class="sv-logo">Y</div>
+    <div class="sv-name">YAONET AI</div>
+    <div class="sv-tag">只读分享</div>
+  </div>
+  <main class="sv-main">
+    <div class="sv-meta" id="svMeta"></div>
+    <div class="sv-body md" id="svBody">加载中…</div>
+    <div class="sv-foot">
+      <div class="sv-exp" id="svExp"></div>
+      <a class="sv-open" href="/">打开 YAONET AI</a>
+    </div>
+  </main>
+</div>
 <div id="loginScreen">
   <div class="auth-card">
     <h2 class="auth-logo">YAO<span>NET</span></h2>
@@ -3729,6 +3795,61 @@ function selectMsgRange(msgEl, x, y) {
   requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(run, 40)));
 }
 
+/* ===== 分享短链 ===== */
+let shareText = '';
+function openShareSheet(text) {
+  const sheet = document.getElementById('shareSheet');
+  const body = document.getElementById('ssBody');
+  if (!sheet || !body) return;
+  closeCtxMenu();
+  shareText = text || '';
+  body.dataset.url = '';
+  body.innerHTML = [
+    '<p class="ss-note">生成一条只读短链，拿到链接的人不用登录就能看；到期自动删除，不留底。</p>',
+    '<button class="ss-opt" data-ttl="24h" type="button"><div><b>24 小时</b><small>到期即删，最省库</small></div><span class="ss-arrow">›</span></button>',
+    '<button class="ss-opt" data-ttl="7d" type="button"><div><b>7 天</b><small>最长有效期，适合慢慢发</small></div><span class="ss-arrow">›</span></button>'
+  ].join('');
+  sheet.hidden = false;
+  requestAnimationFrame(() => sheet.classList.add('show'));
+}
+function closeShareSheet() {
+  const sheet = document.getElementById('shareSheet');
+  if (!sheet || sheet.hidden) return;
+  sheet.classList.remove('show');
+  setTimeout(() => { if (!sheet.classList.contains('show')) sheet.hidden = true; }, 240);
+}
+async function createShare(ttl) {
+  const body = document.getElementById('ssBody');
+  if (!body) return;
+  body.innerHTML = '<p class="ss-note">正在生成短链…</p>';
+  try {
+    const res = await api('/api/share', { method: 'POST', body: JSON.stringify({ text: shareText, ttl }) });
+    const j = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(j.error || '生成失败');
+    renderShareResult(j);
+  } catch (e) {
+    body.innerHTML = '<p class="ss-note">' + esc(e.message || '生成失败，再试一次') + '</p>';
+  }
+}
+function renderShareResult(j) {
+  const body = document.getElementById('ssBody');
+  if (!body || !j || !j.url) return;
+  body.dataset.url = j.url;
+  const ms = Math.max(0, Number(j.expires_at || 0) - Date.now());
+  const left = ms >= 86400000 ? Math.round(ms / 86400000) + ' 天内有效' : Math.max(1, Math.round(ms / 3600000)) + ' 小时内有效';
+  body.innerHTML = [
+    '<div class="ss-result">',
+    '<div class="ss-link">' + esc(j.url) + '</div>',
+    '<div class="ss-acts">',
+    '<button class="ss-btn" data-ss="copy" type="button">复制链接</button>',
+    '<button class="ss-btn primary" data-ss="native" type="button">发出去</button>',
+    '</div>',
+    '<div class="ss-exp">' + esc(left) + ' · 到期自动删除</div>',
+    '</div>'
+  ].join('');
+  try { navigator.clipboard.writeText(j.url); toastMsg('链接已复制'); } catch (e) {}
+}
+
 function saveTextFile(name, text) {
   try {
     const blob = new Blob([text], { type: 'text/markdown;charset=utf-8' });
@@ -3781,6 +3902,54 @@ document.addEventListener('pointerdown', (e) => {
   closeCtxMenu();
 }, true);
 
+(function bindShareSheet() {
+  const sheet = document.getElementById('shareSheet');
+  if (!sheet) return;
+  sheet.addEventListener('click', async (e) => {
+    const t = e.target;
+    if (t.closest('[data-ss="close"]')) return closeShareSheet();
+    const opt = t.closest('[data-ttl]');
+    if (opt) return createShare(opt.dataset.ttl);
+    const btn = t.closest('[data-ss]');
+    if (!btn) return;
+    const act = btn.dataset.ss;
+    const url = document.getElementById('ssBody').dataset.url || '';
+    if (act === 'copy') {
+      try { await navigator.clipboard.writeText(url); toastMsg('链接已复制'); } catch (err) { toastMsg('复制失败'); }
+    } else if (act === 'native') {
+      if (navigator.share) {
+        try { await navigator.share({ title: 'YAONET AI', url }); } catch (err) {}
+      } else {
+        try { await navigator.clipboard.writeText(url); toastMsg('已复制，去粘贴分享'); } catch (err) {}
+      }
+    }
+  });
+})();
+
+async function bootShare(slug) {
+  const body = document.getElementById('svBody');
+  const meta = document.getElementById('svMeta');
+  const exp = document.getElementById('svExp');
+  if (!body) return;
+  try {
+    const res = await fetch('/api/share/' + encodeURIComponent(slug), { cache: 'no-store' });
+    if (res.status === 410) { body.innerHTML = '<p class="sv-empty">这条分享已经到期，失效了。</p>'; return; }
+    if (!res.ok) { body.innerHTML = '<p class="sv-empty">链接不存在，或者已经被作者删除。</p>'; return; }
+    const j = await res.json();
+    body.innerHTML = renderMd(j.text || '');
+    const ms = Math.max(0, Number(j.expires_at || 0) - Date.now());
+    if (exp) exp.textContent = ms > 0 ? ('剩余约 ' + (ms >= 86400000 ? Math.round(ms / 86400000) + ' 天' : Math.max(1, Math.round(ms / 3600000)) + ' 小时')) : '即将失效';
+    if (meta) {
+      const d = new Date(Number(j.created_at) || Date.now());
+      meta.textContent = '分享于 ' + d.getFullYear() + '/' + (d.getMonth() + 1) + '/' + d.getDate() + ' ' +
+        String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0');
+    }
+    document.title = 'YAONET AI · 分享';
+  } catch (e) {
+    body.innerHTML = '<p class="sv-empty">网络不太行，刷新一下再试。</p>';
+  }
+}
+
 // 进入原生选择模式后，点气泡以外的地方就退出（手柄仍能正常拖，pointerdown 落在 .pick 里不处理）
 document.addEventListener('pointerdown', (e) => {
   if (e.target.closest && e.target.closest('.msg.pick')) return;
@@ -3819,12 +3988,7 @@ if (ctxMenu) ctxMenu.addEventListener('click', async (e) => {
     const pt = ctxPoint;
     selectMsgRange(msgEl, pt && pt.x, pt && pt.y);
   } else if (act === 'share') {
-    closeCtxMenu();
-    if (navigator.share) {
-      try { await navigator.share({ title: 'YAONET AI', text }); } catch (err) {}
-    } else {
-      try { await navigator.clipboard.writeText(text); toastMsg('已复制，去粘贴分享'); } catch (err) { toastMsg('分享失败'); }
-    }
+    openShareSheet(text);
   } else if (act === 'export') {
     closeCtxMenu();
     const d = new Date();
@@ -5839,7 +6003,9 @@ new MutationObserver(function () {
 window.addEventListener('resize', refreshTableHints);
 refreshTableHints();
 
-if (token) initApp(); else loginScreen.hidden = false;
+const __shareSlug = (/^\/s\/([a-z2-9]{6,16})\/?$/.exec(location.pathname) || [])[1];
+if (__shareSlug) bootShare(__shareSlug);
+else if (token) initApp(); else loginScreen.hidden = false;
 })();
 </script>
 </body>
