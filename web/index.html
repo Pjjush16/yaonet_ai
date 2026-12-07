@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover, interactive-widget=resizes-content">
 <title>YAONET</title>
 <script>(function(){try{if(/^\/s\/[a-z2-9]{6,16}\/?$/.test(location.pathname))document.documentElement.classList.add('share-mode');}catch(e){}})();</script>
-<meta name="yaonet-build" content="2026-12-07-1513">
+<meta name="yaonet-build" content="2026-12-07-1514">
 <link rel="icon" href="/favicon.ico" sizes="any">
 <link rel="apple-touch-icon" href="/apple-touch-icon.png">
 <link href="https://fonts.googleapis.com/css2?family=Manrope:wght@400;500;600;700;800&display=swap" rel="stylesheet">
@@ -809,6 +809,29 @@
 .mp-share{height:42px;min-width:116px;padding:0 24px;border-radius:12px;border:none;background:var(--accent);color:#fff;font:inherit;font-size:.92rem;font-weight:600;cursor:pointer;transition:transform .12s ease,opacity .14s ease}
 .mp-share:active{transform:scale(.97)}
 .mp-share:disabled{opacity:.42;cursor:default}
+.mp-share.danger{background:var(--danger)}
+.cm-row.danger{color:var(--danger)}
+.cm-row.danger svg{stroke:var(--danger)}
+.sv-gone{font-size:.82rem;line-height:1.6;color:var(--text-3);border:1px dashed var(--border);border-radius:14px;padding:15px 16px;text-align:center;background:var(--surface)}
+.sv-gone b{font-weight:600;color:var(--text-2)}
+.sv-thread .attachments{display:flex;flex-wrap:wrap;gap:6px}
+.sv-thread .msg-user .attachments{justify-content:flex-end}
+.sv-thread .msg-ai .attachments{margin-bottom:10px}
+.sv-lb{position:fixed;inset:0;z-index:3000;background:rgba(0,0,0,.86);display:flex;align-items:center;justify-content:center;padding:18px;opacity:0;transition:opacity .16s ease}
+.sv-lb.show{opacity:1}
+.sv-lb img{max-width:100%;max-height:100%;object-fit:contain;border-radius:8px}
+.del-confirm{position:fixed;inset:0;z-index:2960;display:flex;align-items:center;justify-content:center;padding:0 24px;opacity:0;pointer-events:none;transition:opacity .16s ease}
+.del-confirm.show{opacity:1;pointer-events:auto}
+.dc-backdrop{position:absolute;inset:0;background:rgba(0,0,0,.42)}
+.dc-panel{position:relative;width:100%;max-width:340px;background:var(--surface);border-radius:18px;padding:20px 20px 16px;transform:scale(.96);transition:transform .2s cubic-bezier(.22,1,.36,1);box-shadow:0 14px 40px rgba(0,0,0,.22)}
+.del-confirm.show .dc-panel{transform:none}
+.dc-title{font-size:1rem;font-weight:600;color:var(--text);margin-bottom:8px}
+.dc-note{font-size:.83rem;line-height:1.72;color:var(--text-3);margin-bottom:18px}
+.dc-acts{display:flex;gap:10px}
+.dc-btn{flex:1;height:42px;border-radius:11px;border:1px solid var(--border);background:var(--surface);color:var(--text);font:inherit;font-size:.9rem;cursor:pointer;transition:transform .12s ease}
+.dc-btn.danger{border-color:transparent;background:var(--danger);color:#fff;font-weight:600}
+.dc-btn:active{transform:scale(.98)}
+.dc-btn:disabled{opacity:.6}
 
 /* ===== 分享只读页 ===== */
 html.share-mode{height:100%;overflow:hidden}
@@ -987,10 +1010,23 @@ html.share-mode #shareView{display:block}
   <div class="cm-list">
     <button class="cm-row" data-cm="select" type="button"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 4h4"/><path d="M9 4v16"/><path d="M5 20h4"/><path d="M15 8h4"/><path d="M19 8v8"/><path d="M15 16h4" opacity=".45"/></svg><span class="cm-lbl">选取文字</span></button>
     <button class="cm-row" data-cm="share" type="button"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12v7a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-7"/><path d="M12 15V4"/><path d="m8 8 4-4 4 4"/></svg><span class="cm-lbl">分享</span></button>
+    <button class="cm-row danger" data-cm="delete" type="button"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18"/><path d="M8 6V4a1 1 0 0 1 1-1h6a1 1 0 0 1 1 1v2"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/></svg><span class="cm-lbl">删除</span></button>
     <button class="cm-row" data-cm="export" type="button"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v11"/><path d="m7 10 5 5 5-5"/><path d="M5 20h14"/></svg><span class="cm-lbl">导出为文档</span></button>
   </div>
 </div>
 <div class="mini-toast" id="miniToast"></div>
+
+<div class="del-confirm" id="delConfirm" hidden>
+  <div class="dc-backdrop" data-dc="close"></div>
+  <div class="dc-panel" role="dialog" aria-modal="true" aria-label="确认删除">
+    <div class="dc-title" id="dcTitle">删除这条消息？</div>
+    <div class="dc-note">删除后无法撤回。已经分享出去的链接也会跟着失效——被删掉的那几条在链接里会显示「用户已删除此轮对话」，如果选中的全被删了，整条链接直接打不开。</div>
+    <div class="dc-acts">
+      <button class="dc-btn" data-dc="close" type="button">取消</button>
+      <button class="dc-btn danger" id="dcOk" type="button">删除</button>
+    </div>
+  </div>
+</div>
 
 <div class="msg-picker" id="msgPicker" hidden>
   <div class="mp-head">
@@ -1060,6 +1096,7 @@ html.share-mode #shareView{display:block}
       <a class="sv-open" href="/">打开 YAONET AI</a>
     </div>
   </main>
+  <div class="sv-lb" id="svLb" hidden><img alt=""></div>
 </div>
 <div id="loginScreen">
   <div class="auth-card">
@@ -3855,6 +3892,9 @@ function selectMsgRange(msgEl, x, y) {
 /* ===== 分享短链 ===== */
 let shareText = '', shareMid = null;
 let pickerSel = new Set();      // 存 message id：翻页插更早消息时索引会漂
+let pickerMode = 'share';       // share | delete：同一个多选页，底部按钮换文案
+let shareIds = null;            // 分享只传 id，正文不再复制进 shares 表
+let delIds = [];
 let mpMap = new Map();          // id -> 消息
 let mpIdx = new Map();          // id -> 在 currentMessages 里的下标
 let mpRows = new Map();         // id -> 行
@@ -3868,8 +3908,13 @@ function syncPickerFoot() {
   const count = document.getElementById('mpCount');
   const btn = document.getElementById('mpShare');
   const n = pickerSel.size;
+  const label = pickerMode === 'delete' ? '删除' : '分享';
   if (count) count.textContent = '已选 ' + n + ' 条';
-  if (btn) { btn.disabled = n === 0; btn.textContent = n ? ('分享 ' + n + ' 条') : '分享'; }
+  if (btn) {
+    btn.disabled = n === 0;
+    btn.textContent = n ? (label + ' ' + n + ' 条') : label;
+    btn.classList.toggle('danger', pickerMode === 'delete');
+  }
   const allBtn = document.querySelector('.mp-all');
   const total = document.querySelectorAll('.mp-row').length;
   if (allBtn) allBtn.textContent = (n > 0 && n >= total) ? '全不选' : '全选';
@@ -3989,10 +4034,13 @@ function buildPickerRows(list) {
   }
 }
 
-function openMsgPicker(pivotMid) {
+function openMsgPicker(pivotMid, mode) {
   const wrap = document.getElementById('msgPicker');
   const list = document.getElementById('mpList');
   if (!wrap || !list) return;
+  pickerMode = mode === 'delete' ? 'delete' : 'share';
+  const title = wrap.querySelector('.mp-title');
+  if (title) title.textContent = pickerMode === 'delete' ? '选择要删除的消息' : '选择消息';
   indexPickerData();
   pickerSel = new Set();
   if (pivotMid != null && mpMap.has(String(pivotMid))) pickerSel.add(String(pivotMid));
@@ -4044,22 +4092,106 @@ function buildShareThread(msgs) {
   return JSON.stringify({ kind: 'thread', v: 2, messages: list });
 }
 
+function shareAttachHtml(images) {
+  if (!images || !images.length) return '';
+  return '<div class="attachments">' + images.map((src) =>
+    '<div class="attachment-item"><img src="' + esc(src) + '" alt="" loading="lazy"></div>').join('') + '</div>';
+}
 function renderShareThread(list) {
   return '<div class="sv-thread">' + list.map((m) => {
+    // 被作者删掉的那条：留一行说明，不让整段对话塌陷
+    if (!m || m.deleted) return '<div class="msg msg-gone"><div class="sv-gone"><b>用户已删除此轮对话</b></div></div>';
+    const text = m.text || '';
+    const imgs = Array.isArray(m.images) ? m.images : [];
     if (m.role === 'user') {
-      return '<div class="msg msg-user"><div class="bubble-wrap"><div class="bubble">' + esc(m.text) + '</div></div></div>';
+      return '<div class="msg msg-user"><div class="bubble-wrap">' + shareAttachHtml(imgs) +
+        (text ? '<div class="bubble">' + esc(text) + '</div>' : '') + '</div></div>';
     }
     return '<div class="msg msg-ai"><div class="ai-head"><span class="ai-avatar">Y</span>YAONET AI</div>' +
-      '<div class="md">' + renderMd(m.text) + '</div></div>';
+      shareAttachHtml(imgs) + (text ? '<div class="md">' + renderMd(text) + '</div>' : '') + '</div>';
   }).join('') + '</div>';
 }
+function pickedMessages() {
+  return currentMessages.filter((m) => m && pickerSel.has(String(m.id)));
+}
 function doPickerShare() {
-  const picked = currentMessages.filter((m) => m && pickerSel.has(String(m.id)));
+  const picked = pickedMessages();
   if (!picked.length) return;
-  const text = buildShareThread(picked);
-  if (text.length > 30000) toastMsg('内容太长，超出部分会被截断');
+  // 只把 id 交给后端，正文留在 messages 表里；删了消息，链接自然缺那一条
+  shareIds = picked.map((m) => Number(m.id)).filter(Number.isFinite);
+  if (shareIds.length > 300) {
+    shareIds = shareIds.slice(-300);
+    toastMsg('一次最多分享 300 条，已取最近的 300 条');
+  }
   closeMsgPicker();
-  setTimeout(() => openShareSheet(text, null), 180);
+  setTimeout(() => openShareSheet(null, null), 180);
+}
+function doPickerDelete() {
+  const picked = pickedMessages();
+  if (!picked.length) return;
+  delIds = picked.map((m) => Number(m.id)).filter(Number.isFinite);
+  const title = document.getElementById('dcTitle');
+  if (title) title.textContent = '删除' + (delIds.length === 1 ? '这条消息' : '这 ' + delIds.length + ' 条消息') + '？';
+  const ok = document.getElementById('dcOk');
+  if (ok) { ok.disabled = false; ok.textContent = '删除'; }
+  closeMsgPicker();
+  setTimeout(openDelConfirm, 180);
+}
+function openDelConfirm() {
+  const w = document.getElementById('delConfirm');
+  if (!w) return;
+  w.hidden = false;
+  requestAnimationFrame(() => w.classList.add('show'));
+}
+function closeDelConfirm() {
+  const w = document.getElementById('delConfirm');
+  if (!w || w.hidden) return;
+  w.classList.remove('show');
+  setTimeout(() => { if (!w.classList.contains('show')) w.hidden = true; }, 180);
+}
+// 删完就地重画，别整页重进：用户往往正看在中段
+function rerenderMessagesKeepPosition() {
+  if (!messagesList) return;
+  if (!currentMessages.length) { renderMessages(); return; }
+  const st = chatScroll ? chatScroll.scrollTop : 0;
+  const atBottom = chatScroll ? (chatScroll.scrollHeight - chatScroll.scrollTop - chatScroll.clientHeight < 48) : true;
+  messagesList.innerHTML = '';
+  currentMessages.forEach((m, i) => {
+    if (!m) return;
+    if (m.role === 'user') { const el = renderUserMsg(m); el.dataset.idx = i; messagesList.appendChild(el); }
+    else messagesList.appendChild(renderAiMsg(m, i));
+  });
+  paintOlderLoader();
+  if (atBottom) safeScrollToBottom();
+  else if (chatScroll) {
+    const prev = chatScroll.style.scrollBehavior;
+    chatScroll.style.scrollBehavior = 'auto';
+    chatScroll.scrollTop = st;
+    chatScroll.style.scrollBehavior = prev;
+  }
+  updateMessagesPadding();
+}
+async function deletePickedMessages() {
+  if (!delIds.length || !currentSessionId) return;
+  const ok = document.getElementById('dcOk');
+  if (ok) { ok.disabled = true; ok.textContent = '删除中…'; }
+  try {
+    const res = await api('/api/messages/delete', {
+      method: 'POST',
+      body: JSON.stringify({ session_id: currentSessionId, ids: delIds })
+    });
+    const j = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(j.error || '删除失败');
+    const gone = new Set((j.deleted || delIds).map(Number));
+    currentMessages = currentMessages.filter((m) => !gone.has(Number(m.id)));
+    rerenderMessagesKeepPosition();
+    idbPutChat(currentSessionId, currentMessages, null, { hasMore: olderHasMore, oldestId: firstMessageId(currentMessages) }).catch(() => {});
+    closeDelConfirm();
+    toastMsg('已删除 ' + gone.size + ' 条消息');
+  } catch (e) {
+    if (ok) { ok.disabled = false; ok.textContent = '删除'; }
+    toastMsg(e.message || '删除失败，再试一次');
+  }
 }
 function openShareSheet(text, mid) {
   const sheet = document.getElementById('shareSheet');
@@ -4070,7 +4202,7 @@ function openShareSheet(text, mid) {
   shareMid = (mid === null || mid === undefined || !Number.isFinite(Number(mid))) ? null : Number(mid);
   body.dataset.url = '';
   body.innerHTML = [
-    '<p class="ss-note">生成一条只读短链，谁拿到都能看，不用登录；到期自动失效，删掉这条会话也会立刻消失。</p>',
+    '<p class="ss-note">生成一条只读短链，谁拿到都能看，不用登录；到期自动失效。删掉这条会话会立刻消失，删掉其中某几条，那几条在链接里会显示「用户已删除此轮对话」。</p>',
     '<div class="ss-grid">',
     '<button class="ss-chip" data-min="5" type="button"><b>5 分钟</b><small>发完就撤</small></button>',
     '<button class="ss-chip" data-min="60" type="button"><b>1 小时</b><small>临时看</small></button>',
@@ -4094,10 +4226,10 @@ async function createShare(minutes) {
   if (!body) return;
   body.innerHTML = '<p class="ss-note">正在生成短链…</p>';
   try {
-    const res = await api('/api/share', {
-      method: 'POST',
-      body: JSON.stringify({ text: shareText, minutes, session_id: currentSessionId, message_id: shareMid })
-    });
+    const payload = (shareIds && shareIds.length)
+      ? { message_ids: shareIds, minutes, session_id: currentSessionId }
+      : { text: shareText, minutes, session_id: currentSessionId, message_id: shareMid };
+    const res = await api('/api/share', { method: 'POST', body: JSON.stringify(payload) });
     const j = await res.json().catch(() => ({}));
     if (!res.ok) throw new Error(j.error || '生成失败');
     renderShareResult(j);
@@ -4221,7 +4353,40 @@ document.addEventListener('pointerdown', (e) => {
       });
       return syncPickerFoot();
     }
-    if (t.closest('#mpShare')) return doPickerShare();
+    if (t.closest('#mpShare')) return pickerMode === 'delete' ? doPickerDelete() : doPickerShare();
+  });
+})();
+
+(function bindDelConfirm() {
+  const wrap = document.getElementById('delConfirm');
+  if (!wrap) return;
+  wrap.addEventListener('click', (e) => {
+    if (e.target.closest('[data-dc="close"]')) closeDelConfirm();
+  });
+  const ok = document.getElementById('dcOk');
+  if (ok) ok.addEventListener('click', deletePickedMessages);
+})();
+
+// 分享页的图片点开能放大——只读页也得能看清原图
+(function bindShareLightbox() {
+  const lb = document.getElementById('svLb');
+  const body = document.getElementById('svBody');
+  if (!lb || !body) return;
+  body.addEventListener('click', (e) => {
+    const img = e.target.closest('.attachments img');
+    if (!img) return;
+    const big = lb.querySelector('img');
+    if (big) big.src = img.src;
+    lb.hidden = false;
+    requestAnimationFrame(() => lb.classList.add('show'));
+  });
+  lb.addEventListener('click', () => {
+    lb.classList.remove('show');
+    setTimeout(() => {
+      lb.hidden = true;
+      const big = lb.querySelector('img');
+      if (big) big.src = '';
+    }, 160);
   });
 })();
 
@@ -4233,10 +4398,19 @@ async function bootShare(slug) {
   try {
     const res = await fetch('/api/share/' + encodeURIComponent(slug), { cache: 'no-store' });
     if (res.status === 410) { body.innerHTML = '<p class="sv-empty">这条分享已经到期，失效了。</p>'; return; }
-    if (!res.ok) { body.innerHTML = '<p class="sv-empty">链接不存在，或者已经被作者删除。</p>'; return; }
+    if (!res.ok) {
+      let why = '';
+      try { const e = await res.json(); why = (e && e.error) || ''; } catch (e) {}
+      body.innerHTML = '<p class="sv-empty">' + (why === 'gone'
+        ? '这条分享里的消息已经被作者删掉了，链接失效。'
+        : '链接不存在，或者已经被作者删除。') + '</p>';
+      return;
+    }
     const j = await res.json();
     let thread = null;
-    try { thread = JSON.parse(j.text || ''); } catch (e) { thread = null; }
+    // v3：后端按 id 现查，直接给结构；老分享还是那段 text 里塞 JSON
+    if (j && j.kind === 'thread' && Array.isArray(j.messages) && j.messages.length) thread = j;
+    else { try { thread = JSON.parse(j.text || ''); } catch (e) { thread = null; } }
     if (thread && thread.kind === 'thread' && Array.isArray(thread.messages) && thread.messages.length) {
       body.innerHTML = renderShareThread(thread.messages);
     } else {
@@ -4300,6 +4474,9 @@ if (ctxMenu) ctxMenu.addEventListener('click', async (e) => {
     selectMsgRange(msgEl, pt && pt.x, pt && pt.y);
   } else if (act === 'share') {
     openMsgPicker(m && m.id);
+  } else if (act === 'delete') {
+    closeCtxMenu();
+    openMsgPicker(m && m.id, 'delete');
   } else if (act === 'export') {
     closeCtxMenu();
     const d = new Date();
