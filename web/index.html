@@ -324,6 +324,29 @@
   .lb-pct:hover{background:rgba(255,255,255,.14)}
   @media (max-width:520px){ .lightbox img{max-width:100vw;max-height:78vh;border-radius:0} .lb-bar{bottom:calc(22px + env(safe-area-inset-bottom))} }
 
+  /* === 消息长按 / 右键菜单 === */
+  .ctx-menu{position:fixed;z-index:2600;width:272px;max-width:calc(100vw - 24px);background:var(--surface);border:1px solid var(--border);border-radius:16px;box-shadow:0 20px 48px rgba(0,0,0,.26),0 2px 8px rgba(0,0,0,.10);overflow:hidden;opacity:0;transform:scale(.95) translateY(4px);transform-origin:top left;transition:opacity .15s ease,transform .2s cubic-bezier(.34,1.3,.64,1);pointer-events:none}
+  .ctx-menu.show{opacity:1;transform:none;pointer-events:auto}
+  .ctx-menu[hidden]{display:none}
+  .cm-head{display:flex;align-items:center;gap:6px;padding:10px 14px 9px;font-size:11.5px;color:var(--text-3);border-bottom:1px solid var(--border);white-space:nowrap}
+  .cm-head .cm-tok{color:var(--text-2);font-variant-numeric:tabular-nums;font-weight:500}
+  .cm-head .cm-sep{opacity:.5}
+  .cm-quick{display:grid;grid-template-columns:repeat(3,1fr);gap:2px;padding:9px 6px 8px;border-bottom:1px solid var(--border)}
+  .cm-qbtn{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:7px;padding:9px 2px 8px;border:0;background:none;border-radius:11px;color:var(--text);font-size:12.5px;line-height:1;cursor:pointer;transition:background .15s,transform .12s}
+  .cm-qbtn:active{background:var(--accent-soft);transform:scale(.97)}
+  .cm-qbtn svg{width:20px;height:20px;color:var(--text-2)}
+  .cm-qbtn .cm-66{font-family:Georgia,'Times New Roman',serif;font-size:17px;font-weight:700;line-height:20px;letter-spacing:-1px;color:var(--text-2);transform:translateY(-1px)}
+  .cm-qbtn.reading svg{color:var(--accent)}
+  .cm-list{padding:6px}
+  .cm-row{display:flex;align-items:center;gap:12px;width:100%;height:42px;padding:0 10px;border:0;border-radius:10px;background:none;color:var(--text);font-size:13.5px;text-align:left;cursor:pointer;transition:background .15s}
+  .cm-row:active{background:var(--accent-soft)}
+  .cm-row svg{width:17px;height:17px;flex:0 0 auto;color:var(--text-3)}
+  .cm-row .cm-lbl{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .mini-toast{position:fixed;left:50%;bottom:calc(28px + env(safe-area-inset-bottom));transform:translate(-50%,8px);z-index:2700;max-width:78vw;padding:9px 15px;border-radius:999px;background:rgba(20,21,24,.92);color:#f0f0f0;font-size:12.5px;line-height:1.4;text-align:center;opacity:0;pointer-events:none;transition:opacity .18s ease,transform .22s cubic-bezier(.34,1.3,.64,1)}
+  .mini-toast.show{opacity:1;transform:translate(-50%,0)}
+  body.touch-ui .msg,body.touch-ui .msg *{-webkit-touch-callout:none;user-select:none}
+  body.touch-ui .msg.pick,body.touch-ui .msg.pick *{-webkit-touch-callout:default;user-select:text}
+
   /* === 底部抽屉详情 === */
   .drawer-overlay {
     position: fixed; inset: 0; background: rgba(0,0,0,.4); z-index: 1000;
@@ -868,6 +891,21 @@
     <button class="modal-btn" id="waitCancel">取消任务</button>
   </div>
 </div>
+
+<div class="ctx-menu" id="ctxMenu" hidden>
+  <div class="cm-head"><span id="cmTime">今天 13:07</span><span class="cm-sep" id="cmSep">·</span><span class="cm-tok" id="cmTok">本轮 ≈ 0 tokens</span></div>
+  <div class="cm-quick">
+    <button class="cm-qbtn" data-cm="copy" type="button"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg><span>复制</span></button>
+    <button class="cm-qbtn" data-cm="read" type="button"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/></svg><span>朗读</span></button>
+    <button class="cm-qbtn" data-cm="ask" type="button"><span class="cm-66">66</span><span>追问</span></button>
+  </div>
+  <div class="cm-list">
+    <button class="cm-row" data-cm="select" type="button"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 4h4"/><path d="M9 4v16"/><path d="M5 20h4"/><path d="M15 8h4"/><path d="M19 8v8"/><path d="M15 16h4" opacity=".45"/></svg><span class="cm-lbl">选取文字</span></button>
+    <button class="cm-row" data-cm="share" type="button"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12v7a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-7"/><path d="M12 15V4"/><path d="m8 8 4-4 4 4"/></svg><span class="cm-lbl">分享</span></button>
+    <button class="cm-row" data-cm="export" type="button"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v11"/><path d="m7 10 5 5 5-5"/><path d="M5 20h14"/></svg><span class="cm-lbl">导出为文档</span></button>
+  </div>
+</div>
+<div class="mini-toast" id="miniToast"></div>
 
 <div class="lightbox" id="lightbox" hidden></div>
 <div class="live-desktop" id="liveDesktop" hidden>
@@ -2541,7 +2579,7 @@ function appendMessages(fromIdx) {
   for (let i = fromIdx; i < currentMessages.length; i++) {
     const m = currentMessages[i];
     if (!m) continue;
-    if (m.role === 'user') messagesList.appendChild(renderUserMsg(m));
+    if (m.role === 'user') { const el = renderUserMsg(m); el.dataset.idx = i; messagesList.appendChild(el); }
     else messagesList.appendChild(renderAiMsg(m, i));
   }
   autoScroll = true;
@@ -2588,7 +2626,7 @@ function renderMessages(opts) {
     messagesList.innerHTML = '';
     currentMessages.forEach((m, i) => {
       if (!m) return;
-      if (m.role === 'user') messagesList.appendChild(renderUserMsg(m));
+      if (m.role === 'user') { const el = renderUserMsg(m); el.dataset.idx = i; messagesList.appendChild(el); }
       else messagesList.appendChild(renderAiMsg(m, i));
     });
     if (opts && opts.enterLast) {
@@ -3542,6 +3580,190 @@ function splitForTts(text, limit) {
   if (rest.trim()) parts.push(rest);
   return parts;
 }
+
+/* ============ 消息长按 / 右键菜单 ============ */
+const ctxMenu = $('ctxMenu'), cmTime = $('cmTime'), cmSep = $('cmSep'), cmTok = $('cmTok');
+const miniToast = $('miniToast');
+let ctxIdx = -1, ctxLongT = 0, ctxLongAt = null, toastTimer = 0;
+
+if (window.matchMedia && window.matchMedia('(pointer: coarse)').matches) document.body.classList.add('touch-ui');
+else if ('ontouchstart' in window) document.body.classList.add('touch-ui');
+
+function toastMsg(t) {
+  if (!miniToast) return;
+  miniToast.textContent = t;
+  miniToast.hidden = false;
+  requestAnimationFrame(() => miniToast.classList.add('show'));
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => {
+    miniToast.classList.remove('show');
+    setTimeout(() => { if (!miniToast.classList.contains('show')) miniToast.hidden = true; }, 220);
+  }, 1500);
+}
+
+function msgPlainText(m) {
+  if (!m) return '';
+  if (m.role === 'user') return String(m.content || '');
+  const texts = [];
+  (m.blocks || []).forEach(b => { if (b && b.type === 'text' && b.text) texts.push(String(b.text)); });
+  if (texts.length) return texts.join('\n\n');
+  return String(m.content || '');
+}
+
+// 上游流式不返回 usage，这里按字符估：汉字 ≈ 0.75 token，其余 ≈ 4 字符/token
+function estTokens(s) {
+  const str = String(s || '');
+  const cjk = (str.match(/[\u3400-\u9fff\uf900-\ufaff\u3000-\u303f\uff01-\uff60]/g) || []).length;
+  const rest = Math.max(0, str.length - cjk);
+  return Math.max(1, Math.round(cjk * 0.75 + rest / 4));
+}
+
+function fmtMsgTime(m) {
+  const ts = Number((m && (m.created_at || m.createdAt)) || 0);
+  if (!ts) return '';
+  const d = new Date(ts > 1e11 ? ts : ts * 1000);
+  if (isNaN(d.getTime())) return '';
+  const now = new Date();
+  const hm = String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0');
+  if (d.toDateString() === now.toDateString()) return '今天 ' + hm;
+  const y = new Date(now.getTime() - 86400000);
+  if (d.toDateString() === y.toDateString()) return '昨天 ' + hm;
+  return (d.getMonth() + 1) + '月' + d.getDate() + '日 ' + hm;
+}
+
+function openCtxMenu(el, x, y) {
+  if (!ctxMenu || !el) return;
+  const idx = Number(el.dataset.idx);
+  if (!Number.isFinite(idx)) return;
+  const m = currentMessages[idx];
+  if (!m) return;
+  ctxIdx = idx;
+  const isUser = m.role === 'user';
+  const tok = estTokens(msgPlainText(m) + (isUser ? '' : ' ' + String(m.reasoning || '')));
+  const time = fmtMsgTime(m);
+  cmTime.textContent = time;
+  cmTime.hidden = !time;
+  cmSep.hidden = !time;
+  cmTok.textContent = (isUser ? '发送 ≈ ' : '本轮 ≈ ') + tok.toLocaleString('en-US') + ' tokens';
+
+  const readBtn = ctxMenu.querySelector('[data-cm="read"]');
+  const realRead = el.querySelector('.action-btn[data-action="read"]');
+  if (readBtn) readBtn.classList.toggle('reading', !!(realRead && realRead.classList.contains('reading')));
+
+  ctxMenu.hidden = false;
+  ctxMenu.classList.remove('show');
+  ctxMenu.style.left = '0px'; ctxMenu.style.top = '0px';
+  const w = ctxMenu.offsetWidth, h = ctxMenu.offsetHeight;
+  const vw = window.innerWidth, vh = window.innerHeight;
+  let left = Math.max(12, Math.min(x - 12, vw - w - 12));
+  let top = y + 14, flip = false;
+  if (top + h > vh - 12) { top = Math.max(12, y - h - 14); flip = true; }
+  ctxMenu.style.left = left + 'px';
+  ctxMenu.style.top = top + 'px';
+  ctxMenu.style.transformOrigin = (flip ? 'bottom' : 'top') + ' ' + (x - left > w / 2 ? 'right' : 'left');
+  requestAnimationFrame(() => ctxMenu.classList.add('show'));
+}
+
+function closeCtxMenu() {
+  if (!ctxMenu || ctxMenu.hidden) return;
+  ctxMenu.classList.remove('show');
+  setTimeout(() => { if (ctxMenu && !ctxMenu.classList.contains('show')) ctxMenu.hidden = true; }, 170);
+}
+
+function saveTextFile(name, text) {
+  try {
+    const blob = new Blob([text], { type: 'text/markdown;charset=utf-8' });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = name;
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+  } catch (e) {}
+}
+
+if (messagesList) {
+  // 触屏：按住 480ms 弹，手指动了就取消（不然一边滚一边弹）
+  messagesList.addEventListener('pointerdown', (e) => {
+    if (e.pointerType === 'mouse') return;
+    const msg = e.target.closest('.msg');
+    if (!msg || e.target.closest('button')) return;
+    if (msg.classList.contains('pick')) return;
+    ctxLongAt = { x: e.clientX, y: e.clientY, el: msg, id: e.pointerId };
+    clearTimeout(ctxLongT);
+    ctxLongT = setTimeout(() => {
+      const at = ctxLongAt;
+      ctxLongAt = null;
+      if (!at) return;
+      openCtxMenu(at.el, at.x, at.y);
+      try { navigator.vibrate && navigator.vibrate(12); } catch (err) {}
+    }, 480);
+  }, { passive: true });
+
+  const cancelLong = () => { clearTimeout(ctxLongT); ctxLongAt = null; };
+  messagesList.addEventListener('pointermove', (e) => {
+    if (!ctxLongAt) return;
+    if (Math.abs(e.clientX - ctxLongAt.x) > 10 || Math.abs(e.clientY - ctxLongAt.y) > 10) cancelLong();
+  }, { passive: true });
+  messagesList.addEventListener('pointerup', cancelLong);
+  messagesList.addEventListener('pointercancel', cancelLong);
+
+  messagesList.addEventListener('contextmenu', (e) => {
+    const msg = e.target.closest('.msg');
+    if (!msg) return;
+    e.preventDefault();
+    cancelLong();
+    openCtxMenu(msg, e.clientX, e.clientY);
+  });
+}
+
+document.addEventListener('pointerdown', (e) => {
+  if (!ctxMenu || ctxMenu.hidden) return;
+  if (ctxMenu.contains(e.target)) return;
+  closeCtxMenu();
+}, true);
+if (chatScroll) chatScroll.addEventListener('scroll', () => closeCtxMenu(), { passive: true });
+document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeCtxMenu(); });
+window.addEventListener('resize', () => closeCtxMenu());
+
+if (ctxMenu) ctxMenu.addEventListener('click', async (e) => {
+  const btn = e.target.closest('[data-cm]');
+  if (!btn) return;
+  const act = btn.dataset.cm;
+  const m = currentMessages[ctxIdx];
+  if (!m) { closeCtxMenu(); return; }
+  const text = msgPlainText(m);
+  const msgEl = messagesList ? messagesList.querySelector('.msg[data-idx="' + ctxIdx + '"]') : null;
+
+  if (act === 'copy') {
+    closeCtxMenu();
+    try { await navigator.clipboard.writeText(text); toastMsg('已复制'); } catch (err) { toastMsg('复制失败'); }
+  } else if (act === 'read') {
+    closeCtxMenu();
+    const realBtn = msgEl && msgEl.querySelector('.action-btn[data-action="read"]');
+    if (realBtn && realBtn.classList.contains('reading')) { stopBrowserSpeech(); return; }
+    await startServerSpeech(text, realBtn || btn);
+  } else if (act === 'ask') {
+    closeCtxMenu();
+    if (inputEl) inputEl.focus();
+    safeScrollToBottom();
+  } else if (act === 'select') {
+    closeCtxMenu();
+    if (msgEl) { msgEl.classList.add('pick'); toastMsg('可以长按选择文字了'); }
+  } else if (act === 'share') {
+    closeCtxMenu();
+    if (navigator.share) {
+      try { await navigator.share({ title: 'YAONET AI', text }); } catch (err) {}
+    } else {
+      try { await navigator.clipboard.writeText(text); toastMsg('已复制，去粘贴分享'); } catch (err) { toastMsg('分享失败'); }
+    }
+  } else if (act === 'export') {
+    closeCtxMenu();
+    const d = new Date();
+    const stamp = d.getFullYear() + String(d.getMonth() + 1).padStart(2, '0') + String(d.getDate()).padStart(2, '0') + '-' + String(d.getHours()).padStart(2, '0') + String(d.getMinutes()).padStart(2, '0');
+    saveTextFile('yaonet-' + stamp + '.md', '# YAONET AI\n\n' + text + '\n');
+    toastMsg('已导出 .md');
+  }
+});
 
 messagesList.addEventListener('click', async (e) => {
   const btn = e.target.closest('.action-btn');
