@@ -1108,7 +1108,7 @@ export default {
     if (path === '/api/agent/desktop' && request.method === 'GET') return withAuth(request, env, handleAgentDesktop);
     if (path === '/api/agent/run' && request.method === 'GET') return withAuth(request, env, handleAgentRunInfo);
     if (path === '/api/version' && request.method === 'GET') {
-      return json({ build: '2026-12-07-1509' });
+      return json({ build: '2026-12-07-1510' });
     }
     if (path === '/api/models' && request.method === 'GET') return handleModels(request, env);
     if (path === '/api/diag/tools' && request.method === 'GET') return handleDiagTools(request, env);
