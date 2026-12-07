@@ -602,12 +602,14 @@
   .live-desktop[hidden]{display:none}
   .live-bar{display:flex;align-items:center;gap:10px;padding:calc(8px + env(safe-area-inset-top)) 14px 8px;background:rgba(20,21,24,.92);color:#e8eae9;border-bottom:1px solid rgba(255,255,255,.07)}
   .live-bar .lb-dot{width:7px;height:7px;border-radius:50%;background:#22c55e;box-shadow:0 0 0 1px rgba(34,197,94,.3);animation:livePulse 1.8s ease-in-out infinite}
-  .live-bar .lb-title{font-size:13px;font-weight:600;letter-spacing:.2px}
-  .live-bar .lb-sub{font-size:11.5px;color:#8d949a;margin-left:auto;font-variant-numeric:tabular-nums}
-  .live-bar .lb-close{width:30px;height:30px;border:none;border-radius:8px;background:rgba(255,255,255,.08);color:#e8eae9;display:grid;place-items:center;cursor:pointer}
+  .live-bar .lb-title{font-size:13px;font-weight:600;letter-spacing:.2px;flex:0 0 auto}
+  .live-bar .lb-sub{font-size:11.5px;color:#8d949a;margin-left:auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-variant-numeric:tabular-nums;padding-left:8px}
+  .live-bar .lb-close{width:30px;height:30px;flex:0 0 auto;border:none;border-radius:8px;background:rgba(255,255,255,.08);color:#e8eae9;display:grid;place-items:center;cursor:pointer}
   .live-bar .lb-close:active{background:rgba(255,255,255,.16)}
   .live-frame{flex:1;width:100%;border:0;background:#0a0b0d}
-  .live-empty{position:absolute;inset:44px 0 0;display:grid;place-items:center;color:#8d949a;font-size:13px;text-align:center;padding:0 28px;line-height:1.7}
+  .live-empty{position:absolute;inset:44px 0 0;display:grid;place-items:center;color:#8d949a;font-size:13px;text-align:center;padding:0 24px;line-height:1.7;white-space:pre-wrap;word-break:break-word}
+  .live-empty .le-title{display:block;color:#e8eae9;font-size:14px;margin-bottom:8px;font-weight:600}
+  .live-empty .le-body{display:block;max-width:520px;margin:0 auto}
   @keyframes livePulse{0%,100%{opacity:1}50%{opacity:.4}}
   @media (prefers-reduced-motion: reduce){ .live-bar .lb-dot{animation:none} }
   .step-shots{display:flex;gap:8px;margin:2px 0 12px;flex-wrap:wrap}
@@ -1009,7 +1011,8 @@ async function openDesktopLive() {
     startLiveClock();
   } catch (e) {
     liveEmpty.hidden = false;
-    liveEmpty.textContent = String((e && e.message) || e);
+    const em = String((e && e.message) || e);
+    liveEmpty.innerHTML = '<span class="le-title">看不到桌面</span><span class="le-body">' + esc(em.slice(0, 180)) + '</span>';
     liveSub.textContent = '连接失败';
   }
 }

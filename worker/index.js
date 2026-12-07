@@ -1104,7 +1104,7 @@ export default {
     if (path === '/api/agent/desktop' && request.method === 'GET') return withAuth(request, env, handleAgentDesktop);
     if (path === '/api/agent/run' && request.method === 'GET') return withAuth(request, env, handleAgentRunInfo);
     if (path === '/api/version' && request.method === 'GET') {
-      return json({ build: '2026-12-07-1496' });
+      return json({ build: '2026-12-07-1497' });
     }
     if (path === '/api/models' && request.method === 'GET') return handleModels(request, env);
     if (path === '/api/diag/tools' && request.method === 'GET') return handleDiagTools(request, env);
@@ -4777,7 +4777,8 @@ async function handleAgentDesktop(request, env, auth) {
     const hint = code === 'permission_denied'
       ? '这个链接只能用「个人 Key」生成（工作区 Key 不行），且需要 machines:write 权限。'
       : (code === 'not_running' || code === 'machine_not_running' ? '机器没在运行，先启动它。' : '');
-    return json({ error: '生成桌面链接失败（' + res.status + '）：' + ((j && j.error && j.error.message) || text.slice(0, 200)) + (hint ? ' ' + hint : '') }, 502, request, env);
+    const why = String((j && j.error && j.error.message) || text || '').replace(/\s+/g, ' ').slice(0, 120);
+    return json({ error: '生成桌面链接失败（' + res.status + '）：' + why + (hint ? '\n' + hint : '') }, 502, request, env);
   }
   const link = (j && (j.url || (j.data && j.data.url))) || '';
   const expiresAt = (j && (j.expiresAt || (j.data && j.data.expiresAt))) || new Date(Date.now() + ttlSeconds * 1000).toISOString();
