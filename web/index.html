@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover, interactive-widget=resizes-content">
 <title>YAONET</title>
 <script>(function(){try{if(/^\/s\/[a-z2-9]{6,16}\/?$/.test(location.pathname))document.documentElement.classList.add('share-mode');}catch(e){}})();</script>
-<meta name="yaonet-build" content="2026-12-07-1510">
+<meta name="yaonet-build" content="2026-12-07-1511">
 <link rel="icon" href="/favicon.ico" sizes="any">
 <link rel="apple-touch-icon" href="/apple-touch-icon.png">
 <link href="https://fonts.googleapis.com/css2?family=Manrope:wght@400;500;600;700;800&display=swap" rel="stylesheet">
@@ -792,7 +792,10 @@
 .mp-check svg{width:12px;height:12px;stroke:#fff;stroke-width:2.4;opacity:0;transition:opacity .12s ease}
 .mp-item.on .mp-check svg{opacity:1}
 .mp-body{min-width:0;flex:1}
-.mp-who{font-size:.73rem;color:var(--text-3);margin-bottom:3px}
+.mp-who{display:flex;align-items:center;gap:6px;font-size:.73rem;color:var(--text-3);margin-bottom:3px}
+.mp-ava{width:16px;height:16px;border-radius:4px;display:grid;place-items:center;font-size:.58rem;font-weight:700;flex-shrink:0}
+.mp-ava.ai{background:var(--accent);color:var(--bg)}
+.mp-ava.me{background:var(--user-bubble);color:var(--text-2)}
 .mp-text{font-size:.88rem;line-height:1.55;color:var(--text-2);display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;word-break:break-word}
 .mp-foot{position:absolute;left:0;right:0;bottom:0;display:flex;align-items:center;gap:12px;padding:11px 16px calc(11px + env(safe-area-inset-bottom));background:var(--surface);border-top:1px solid var(--border);box-shadow:0 -4px 16px rgba(0,0,0,.05)}
 .mp-count{flex:1;font-size:.82rem;color:var(--text-3)}
@@ -813,8 +816,13 @@ html.share-mode #shareView{display:block}
 .sv-tag{margin-left:auto;font-size:.72rem;color:var(--text-3);border:1px solid var(--border);border-radius:999px;padding:3px 9px}
 .sv-main{max-width:680px;margin:0 auto;padding:16px 16px 44px}
 .sv-meta{font-size:.76rem;color:var(--text-3);margin-bottom:10px;padding-left:2px}
-.sv-body{background:var(--surface);border:1px solid var(--border);border-radius:14px;padding:16px;color:var(--text);box-shadow:0 1px 3px rgba(0,0,0,.03)}
-.sv-foot{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-top:16px;padding:0 2px}
+.sv-body{padding:0;color:var(--text)}
+.sv-thread{padding:2px 0 6px}
+.sv-thread .msg{margin-bottom:22px}
+.sv-thread .msg:last-child{margin-bottom:6px}
+.sv-thread .md{font-size:.94rem}
+.sv-thread .bubble{font-size:.93rem}
+.sv-foot{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-top:30px;padding:0 2px 8px}
 .sv-exp{font-size:.76rem;color:var(--text-3)}
 .sv-open{display:inline-flex;align-items:center;justify-content:center;gap:6px;height:38px;padding:0 20px;border-radius:10px;background:var(--accent);color:#fff;font-size:.85rem;text-decoration:none;flex-shrink:0;white-space:nowrap}
 .sv-empty{margin:0;color:var(--text-3);font-size:.9rem;line-height:1.7}
@@ -3857,10 +3865,14 @@ function renderPickerList(msgs, base) {
     row.type = 'button';
     row.className = 'mp-item' + (pickerSel.has(gi) ? ' on' : '');
     row.dataset.i = gi;
-    const who = (m.role === 'user' ? '你' : 'YAONET AI') + (pickerTimes(m) ? ' · ' + pickerTimes(m) : '');
+    const timeTxt = pickerTimes(m);
+    const who = m.role === 'user'
+      ? (timeTxt || '你')
+      : ('YAONET AI' + (timeTxt ? ' · ' + timeTxt : ''));
+    const isUser = m.role === 'user';
     row.innerHTML = '<span class="mp-check"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg></span>' +
-      '<div class="mp-body"><div class="mp-who"></div><div class="mp-text"></div></div>';
-    row.querySelector('.mp-who').textContent = who;
+      '<div class="mp-body"><div class="mp-who"><span class="mp-ava ' + (isUser ? 'me' : 'ai') + '">' + (isUser ? '你' : 'Y') + '</span><span class="mp-who-t"></span></div><div class="mp-text"></div></div>';
+    row.querySelector('.mp-who-t').textContent = who;
     row.querySelector('.mp-text').textContent = msgPlainText(m).replace(/\s+/g, ' ').trim() || '（图片或空消息）';
     row.addEventListener('click', () => {
       if (pickerSel.has(gi)) pickerSel.delete(gi); else pickerSel.add(gi);
@@ -3900,19 +3912,31 @@ function closeMsgPicker() {
   wrap.classList.remove('show');
   setTimeout(() => { if (!wrap.classList.contains('show')) wrap.hidden = true; }, 220);
 }
-function buildShareDigest(msgs) {
-  const parts = [];
+// 存成结构化的线程，分享页才能还原成聊天气泡；纯文本的老分享仍按单条 AI 渲染
+function buildShareThread(msgs) {
+  const list = [];
   msgs.forEach((m) => {
-    const body = msgPlainText(m).trim();
-    if (!body) return;
-    parts.push('**' + (m.role === 'user' ? '你' : 'YAONET AI') + '**\n\n' + body);
+    const text = msgPlainText(m).trim();
+    if (!text) return;
+    list.push({ role: m.role === 'user' ? 'user' : 'assistant', text });
   });
-  return parts.join('\n\n---\n\n');
+  return JSON.stringify({ kind: 'thread', v: 2, messages: list });
+}
+
+function renderShareThread(list) {
+  return '<div class="sv-thread">' + list.map((m) => {
+    if (m.role === 'user') {
+      return '<div class="msg msg-user"><div class="bubble-wrap"><div class="bubble">' + esc(m.text) + '</div></div></div>';
+    }
+    return '<div class="msg msg-ai"><div class="ai-head"><span class="ai-avatar">Y</span>YAONET AI</div>' +
+      '<div class="md">' + renderMd(m.text) + '</div></div>';
+  }).join('') + '</div>';
 }
 function doPickerShare() {
   const picked = [...pickerSel].sort((a, b) => a - b).map((i) => currentMessages[i]).filter(Boolean);
   if (!picked.length) return;
-  const text = buildShareDigest(picked);
+  const text = buildShareThread(picked);
+  if (text.length > 30000) toastMsg('内容太长，超出部分会被截断');
   closeMsgPicker();
   setTimeout(() => openShareSheet(text, null), 180);
 }
@@ -4090,7 +4114,14 @@ async function bootShare(slug) {
     if (res.status === 410) { body.innerHTML = '<p class="sv-empty">这条分享已经到期，失效了。</p>'; return; }
     if (!res.ok) { body.innerHTML = '<p class="sv-empty">链接不存在，或者已经被作者删除。</p>'; return; }
     const j = await res.json();
-    body.innerHTML = renderMd(j.text || '');
+    let thread = null;
+    try { thread = JSON.parse(j.text || ''); } catch (e) { thread = null; }
+    if (thread && thread.kind === 'thread' && Array.isArray(thread.messages) && thread.messages.length) {
+      body.innerHTML = renderShareThread(thread.messages);
+    } else {
+      body.innerHTML = '<div class="sv-thread"><div class="msg msg-ai"><div class="ai-head"><span class="ai-avatar">Y</span>YAONET AI</div>' +
+        '<div class="md">' + renderMd(j.text || '') + '</div></div></div>';
+    }
     const ms = Math.max(0, Number(j.expires_at || 0) - Date.now());
     if (exp) {
       const leftText = ms >= 86400000 ? Math.round(ms / 86400000) + ' 天'
