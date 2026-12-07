@@ -4,7 +4,7 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover, interactive-widget=resizes-content">
 <title>YAONET</title>
-<meta name="yaonet-build" content="2026-12-07-1500">
+<meta name="yaonet-build" content="2026-12-07-1501">
 <link rel="icon" href="/favicon.ico" sizes="any">
 <link rel="apple-touch-icon" href="/apple-touch-icon.png">
 <link href="https://fonts.googleapis.com/css2?family=Manrope:wght@400;500;600;700;800&display=swap" rel="stylesheet">
@@ -610,7 +610,14 @@
   .live-bar .lb-sub{flex:1 1 auto;font-size:11.5px;color:#8d949a;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;text-align:right;font-variant-numeric:tabular-nums;padding-left:8px}
   .live-bar .lb-close{position:static;width:30px;height:30px;flex:0 0 auto;border:none;border-radius:8px;background:rgba(255,255,255,.08);color:#e8eae9;display:grid;place-items:center;cursor:pointer}
   .live-bar .lb-close:active{background:rgba(255,255,255,.16)}
-  .live-frame{flex:1;width:100%;border:0;background:#0a0b0d}
+  .live-stage{flex:1;min-height:0;position:relative;overflow:hidden;display:flex;align-items:center;justify-content:center}
+  .live-zoom{width:100%;height:100%;transform-origin:center center;will-change:transform}
+  .live-frame{width:100%;height:100%;border:0;background:#0a0b0d;display:block}
+  .live-pan{position:absolute;inset:0;cursor:grab;touch-action:none;z-index:1}
+  .live-pan:active{cursor:grabbing}
+  .live-ctl{bottom:calc(16px + env(safe-area-inset-bottom))}
+  .live-ctl[hidden]{display:none}
+  .live-ctl .lb-btn[disabled]{opacity:.28}
   .live-empty{position:absolute;inset:44px 0 0;display:flex;align-items:center;justify-content:center;color:#8d949a;font-size:13px;text-align:center;padding:0 24px;line-height:1.7}
   .live-empty .le-inner{max-width:300px}
   .live-empty .le-body{white-space:pre-wrap;word-break:break-word}
@@ -618,6 +625,19 @@
   .live-empty .le-body{display:block;max-width:520px;margin:0 auto}
   @keyframes livePulse{0%,100%{opacity:1}50%{opacity:.4}}
   @media (prefers-reduced-motion: reduce){ .live-bar .lb-dot{animation:none} }
+
+  /* 缩放拉杆：点百分比时从按钮上方弹出 */
+  .zoom-pop{position:fixed;z-index:3000;padding:12px 14px 8px;border-radius:16px;background:rgba(24,26,30,.96);border:1px solid rgba(255,255,255,.14);backdrop-filter:blur(20px);box-shadow:0 16px 40px rgba(0,0,0,.5);opacity:0;transform:translateY(8px) scale(.97);transform-origin:bottom center;transition:opacity .16s ease,transform .18s cubic-bezier(.22,.61,.36,1);pointer-events:none;color:#fff}
+  .zoom-pop.show{opacity:1;transform:none;pointer-events:auto}
+  .zoom-pop[hidden]{display:none}
+  .zoom-pop .zp-head{display:flex;align-items:baseline;justify-content:space-between;gap:10px;margin-bottom:6px}
+  .zoom-pop .zp-label{font-size:11.5px;color:#8d949a;letter-spacing:.2px}
+  .zoom-pop .zp-val{font-size:15px;font-weight:600;font-variant-numeric:tabular-nums}
+  .zoom-pop input[type="range"]{-webkit-appearance:none;appearance:none;width:100%;height:24px;background:transparent;margin:0;padding:0;display:block}
+  .zoom-pop input[type="range"]::-webkit-slider-runnable-track{height:4px;border-radius:999px;background:rgba(255,255,255,.22)}
+  .zoom-pop input[type="range"]::-webkit-slider-thumb{-webkit-appearance:none;width:20px;height:20px;margin-top:-8px;border-radius:50%;background:#fff;box-shadow:0 2px 8px rgba(0,0,0,.45)}
+  .zoom-pop input[type="range"]::-moz-range-track{height:4px;border-radius:999px;background:rgba(255,255,255,.22)}
+  .zoom-pop input[type="range"]::-moz-range-thumb{width:20px;height:20px;border:0;border-radius:50%;background:#fff;box-shadow:0 2px 8px rgba(0,0,0,.45)}
   .step-shots{display:flex;gap:8px;margin:2px 0 12px;flex-wrap:wrap}
   .step-shots img{max-width:calc(50% - 4px);max-height:190px;border-radius:12px;border:1px solid var(--border);background:#000;object-fit:cover;cursor:zoom-in}
   .step-shots img:only-child{max-width:100%}
@@ -857,8 +877,24 @@
     <span class="lb-sub" id="liveSub">只读 · 正在连接</span>
     <button class="lb-close" id="liveClose" type="button" aria-label="关闭"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><line x1="6" y1="6" x2="18" y2="18"/><line x1="18" y1="6" x2="6" y2="18"/></svg></button>
   </div>
-  <iframe class="live-frame" id="liveFrame" title="实时桌面" allow="clipboard-read; clipboard-write" referrerpolicy="no-referrer"></iframe>
+  <div class="live-stage" id="liveStage">
+    <div class="live-zoom" id="liveZoom">
+      <iframe class="live-frame" id="liveFrame" title="实时桌面" allow="clipboard-read; clipboard-write" referrerpolicy="no-referrer"></iframe>
+    </div>
+    <div class="live-pan" id="livePan" hidden></div>
+  </div>
   <div class="live-empty" id="liveEmpty" hidden></div>
+  <div class="lb-bar live-ctl" id="liveCtl" hidden>
+    <button class="lb-btn" data-lz="out" aria-label="缩小"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><line x1="5" y1="12" x2="19" y2="12"/></svg></button>
+    <button class="lb-pct" data-lz="pct" id="livePct" aria-label="选择缩放比例">100%</button>
+    <button class="lb-btn" data-lz="in" aria-label="放大"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg></button>
+    <button class="lb-btn" data-lz="fit" aria-label="适应屏幕"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 9V5a1 1 0 0 1 1-1h4"/><path d="M20 9V5a1 1 0 0 0-1-1h-4"/><path d="M4 15v4a1 1 0 0 0 1 1h4"/><path d="M20 15v4a1 1 0 0 1-1 1h-4"/></svg></button>
+  </div>
+</div>
+
+<div class="zoom-pop" id="zoomPop" hidden>
+  <div class="zp-head"><span class="zp-label">缩放</span><span class="zp-val" id="zoomVal">100%</span></div>
+  <input type="range" id="zoomRange" min="100" max="500" step="5" value="100" aria-label="缩放比例">
 </div>
 
 <!-- 账户 / 管理面板（共用一层，内容动态渲染） -->
@@ -969,6 +1005,111 @@ const liveEmpty = $('liveEmpty');
 const liveCloseBtn = $('liveClose');
 const liveCache = { session: '', url: '', expiresAt: 0 };
 let liveClock = 0;
+const liveStage = $('liveStage'), liveZoom = $('liveZoom'), livePan = $('livePan');
+const liveCtl = $('liveCtl'), livePctBtn = $('livePct');
+const lzOutBtn = liveCtl ? liveCtl.querySelector('[data-lz="out"]') : null;
+const zoomPop = $('zoomPop'), zoomRange = $('zoomRange'), zoomVal = $('zoomVal');
+
+// 图片查看器与实时桌面共用一支缩放拉杆：点百分比弹出，拖到哪就缩到哪
+var zoomPopAnchor = null, zoomPopApply = null, zoomPopHideT = 0;
+function openZoomPop(anchor, getPct, applyPct, maxPct) {
+  if (!zoomPop || !zoomRange) return;
+  if (!zoomPop.hidden && zoomPopAnchor === anchor) { closeZoomPop(); return; }   // 再点一次收起
+  clearTimeout(zoomPopHideT);
+  zoomPopAnchor = anchor; zoomPopApply = applyPct;
+  const max = Math.round(maxPct || 500);
+  const cur = Math.round(getPct());
+  zoomRange.min = '100'; zoomRange.max = String(max); zoomRange.step = '5';
+  zoomRange.value = String(Math.min(max, Math.max(100, cur)));
+  zoomVal.textContent = Math.round(Math.min(max, Math.max(100, cur))) + '%';
+  zoomPop.hidden = false;
+  // 先摆到屏幕外量出高度，再定位到按钮正上方；顶不下就翻到下方
+  zoomPop.style.left = '0px'; zoomPop.style.top = '-9999px';
+  const r = anchor.getBoundingClientRect();
+  const w = Math.min(320, Math.max(196, window.innerWidth - 32));
+  zoomPop.style.width = w + 'px';
+  const h = zoomPop.offsetHeight || 88;
+  let left = r.left + r.width / 2 - w / 2;
+  left = Math.max(12, Math.min(window.innerWidth - w - 12, left));
+  let top = r.top - h - 10;
+  if (top < 8) top = r.bottom + 10;
+  zoomPop.style.left = left + 'px';
+  zoomPop.style.top = top + 'px';
+  requestAnimationFrame(() => zoomPop.classList.add('show'));
+}
+function closeZoomPop() {
+  if (!zoomPop || zoomPop.hidden) return;
+  zoomPop.classList.remove('show');
+  zoomPopAnchor = null; zoomPopApply = null;
+  clearTimeout(zoomPopHideT);
+  zoomPopHideT = setTimeout(() => { zoomPop.hidden = true; }, 180);
+}
+if (zoomRange) zoomRange.addEventListener('input', () => {
+  const v = Math.round(Number(zoomRange.value) || 100);
+  if (zoomVal) zoomVal.textContent = v + '%';
+  if (zoomPopApply) { try { zoomPopApply(v); } catch (e) {} }
+});
+document.addEventListener('pointerdown', (e) => {
+  if (!zoomPop || zoomPop.hidden) return;
+  if (zoomPop.contains(e.target)) return;
+  if (zoomPopAnchor && zoomPopAnchor.contains(e.target)) return;
+  closeZoomPop();
+}, true);
+
+// 实时桌面缩放：整块 iframe 缩放（不是拉像素），放大后可按住画面拖动看四周
+const LZ_MAX = 2.5;
+let lzS = 1, lzX = 0, lzY = 0;
+function lzClamp() {
+  if (!liveStage) return;
+  const w = liveStage.clientWidth || 0, h = liveStage.clientHeight || 0;
+  const mx = Math.max(0, (w * lzS - w) / 2), my = Math.max(0, (h * lzS - h) / 2);
+  lzX = Math.min(mx, Math.max(-mx, lzX));
+  lzY = Math.min(my, Math.max(-my, lzY));
+}
+function lzApply(animate) {
+  if (!liveZoom) return;
+  liveZoom.style.transition = animate ? 'transform .22s cubic-bezier(.22,.61,.36,1)' : 'none';
+  liveZoom.style.transform = 'translate3d(' + lzX.toFixed(1) + 'px,' + lzY.toFixed(1) + 'px,0) scale(' + lzS.toFixed(3) + ')';
+  if (livePan) livePan.hidden = lzS <= 1.001;
+  if (livePctBtn) livePctBtn.textContent = Math.round(lzS * 100) + '%';
+  if (lzOutBtn) lzOutBtn.disabled = lzS <= 1.001;
+}
+function lzSet(s, animate) {
+  s = Math.min(LZ_MAX, Math.max(1, s));
+  if (s <= 1.001) { lzS = 1; lzX = 0; lzY = 0; }
+  else if (Math.abs(s - lzS) > 0.0008) {
+    const k = s / lzS;      // 以画面中心为锚，缩放时别把视线甩出去
+    lzX *= k; lzY *= k; lzS = s;
+  }
+  lzClamp(); lzApply(animate);
+}
+function lzReset(animate) { lzS = 1; lzX = 0; lzY = 0; lzApply(animate); }
+if (liveCtl) liveCtl.addEventListener('click', (e) => {
+  const btn = e.target.closest('button');
+  if (!btn) return;
+  const act = btn.dataset.lz;
+  if (act === 'in') lzSet(lzS * 1.25, true);
+  else if (act === 'out') lzSet(lzS / 1.25, true);
+  else if (act === 'fit') lzReset(true);
+  else if (act === 'pct') openZoomPop(btn, () => lzS * 100, (pct) => lzSet(pct / 100, false), Math.round(LZ_MAX * 100));
+});
+if (livePan) {
+  let pd = null;
+  livePan.addEventListener('pointerdown', (e) => {
+    if (lzS <= 1.001) return;
+    pd = { id: e.pointerId, sx: e.clientX, sy: e.clientY, ox: lzX, oy: lzY };
+    try { livePan.setPointerCapture(e.pointerId); } catch (err) {}
+  });
+  livePan.addEventListener('pointermove', (e) => {
+    if (!pd || e.pointerId !== pd.id) return;
+    lzX = pd.ox + (e.clientX - pd.sx);
+    lzY = pd.oy + (e.clientY - pd.sy);
+    lzClamp(); lzApply(false);
+  });
+  const lzEnd = (e) => { if (pd && e.pointerId === pd.id) pd = null; };
+  livePan.addEventListener('pointerup', lzEnd);
+  livePan.addEventListener('pointercancel', lzEnd);
+}
 
 // 桌面是「现在」的，不是某一刻的截图：服务端每次现取一个只读链接，浏览器直接 iframe 看，
 // 一张图都不进数据库。ttl 走短的（5 分钟），关掉就把 iframe 拆了，不占 VNC 连接数。
@@ -996,6 +1137,8 @@ async function openDesktopLive() {
   liveDesktop.hidden = false;
   requestAnimationFrame(() => liveDesktop.classList.add('show'));
   liveEmpty.hidden = true;
+  lzReset(false);
+  if (liveCtl) liveCtl.hidden = true;      // 没连上之前没得缩放
   liveSub.textContent = '只读 · 正在连接';
   try { liveFrame.src = 'about:blank'; } catch (e) {}
   try {
@@ -1014,6 +1157,7 @@ async function openDesktopLive() {
     }
     liveCache.expiresAt = link.expiresAt ? Date.parse(link.expiresAt) : Date.now() + 300000;
     liveFrame.src = link.url;
+    if (liveCtl) liveCtl.hidden = false;
     startLiveClock();
   } catch (e) {
     liveEmpty.hidden = false;
@@ -1024,6 +1168,9 @@ async function openDesktopLive() {
 }
 function closeDesktopLive() {
   clearInterval(liveClock);
+  closeZoomPop();
+  lzReset(false);
+  if (liveCtl) liveCtl.hidden = true;
   if (liveDesktop) {
     liveDesktop.classList.remove('show');
     setTimeout(() => {
@@ -5173,6 +5320,7 @@ function lbReset(animate) {
 function lbClose(fromPop) {
   if (!fromPop && lbGuarded) { history.back(); return; }
   lbGuarded = false;
+  closeZoomPop();
   lightbox.classList.remove('show');
   lightbox.hidden = true;
   lightbox.innerHTML = '';
@@ -5287,6 +5435,10 @@ function lbInit() {
     else if (act === 'out') lbZoomAt(lbS / 1.5, cx, cy, true);
     else if (act === 'reset') lbReset(true);
     else if (act === 'fit') lbReset(true);
+    else if (act === 'pct') openZoomPop(btn, () => lbS * 100, (pct) => {
+      const rc = lightbox.getBoundingClientRect();
+      lbZoomAt(pct / 100, rc.left + rc.width / 2, rc.top + rc.height / 2, false);
+    }, Math.round(LB_MAX * 100));
     else if (act === 'close') lbClose();
   });
 
@@ -5314,7 +5466,7 @@ function openLightbox(src) {
       <button class="lb-btn" data-act="out" aria-label="缩小">
         <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><line x1="5" y1="12" x2="19" y2="12"/></svg>
       </button>
-      <button class="lb-pct" data-act="reset" aria-label="还原">100%</button>
+      <button class="lb-pct" data-act="pct" aria-label="选择缩放比例">100%</button>
       <button class="lb-btn" data-act="in" aria-label="放大">
         <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
       </button>
