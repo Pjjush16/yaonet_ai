@@ -592,6 +592,24 @@
   .shot-meta .dot{width:5px;height:5px;border-radius:50%;background:#22c55e;flex:0 0 auto}
   .shot-meta span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
   .drawer-panel .shot-card{max-width:none}
+  .live-shot-btn{display:inline-flex;align-items:center;gap:6px;height:30px;padding:0 11px;margin:2px 0 12px;border:1px solid var(--border);border-radius:9px;background:var(--surface);color:var(--accent);font-size:12.5px;font-weight:500;cursor:pointer;transition:background .15s,border-color .15s,transform .12s}
+  .live-shot-btn:active{transform:scale(.97);background:var(--accent-soft)}
+  .live-shot-btn svg{width:14px;height:14px}
+  .live-hint{font-size:11.5px;color:var(--text-3);margin-top:2px}
+  /* 实时桌面：整屏黑底，iframe 填满，顶部一条工具条 */
+  .live-desktop{position:fixed;inset:0;z-index:2100;background:#0a0b0d;display:flex;flex-direction:column;opacity:0;transition:opacity .22s ease}
+  .live-desktop.show{opacity:1}
+  .live-desktop[hidden]{display:none}
+  .live-bar{display:flex;align-items:center;gap:10px;padding:calc(8px + env(safe-area-inset-top)) 14px 8px;background:rgba(20,21,24,.92);color:#e8eae9;border-bottom:1px solid rgba(255,255,255,.07)}
+  .live-bar .lb-dot{width:7px;height:7px;border-radius:50%;background:#22c55e;box-shadow:0 0 0 1px rgba(34,197,94,.3);animation:livePulse 1.8s ease-in-out infinite}
+  .live-bar .lb-title{font-size:13px;font-weight:600;letter-spacing:.2px}
+  .live-bar .lb-sub{font-size:11.5px;color:#8d949a;margin-left:auto;font-variant-numeric:tabular-nums}
+  .live-bar .lb-close{width:30px;height:30px;border:none;border-radius:8px;background:rgba(255,255,255,.08);color:#e8eae9;display:grid;place-items:center;cursor:pointer}
+  .live-bar .lb-close:active{background:rgba(255,255,255,.16)}
+  .live-frame{flex:1;width:100%;border:0;background:#0a0b0d}
+  .live-empty{position:absolute;inset:44px 0 0;display:grid;place-items:center;color:#8d949a;font-size:13px;text-align:center;padding:0 28px;line-height:1.7}
+  @keyframes livePulse{0%,100%{opacity:1}50%{opacity:.4}}
+  @media (prefers-reduced-motion: reduce){ .live-bar .lb-dot{animation:none} }
   .step-shots{display:flex;gap:8px;margin:2px 0 12px;flex-wrap:wrap}
   .step-shots img{max-width:calc(50% - 4px);max-height:190px;border-radius:12px;border:1px solid var(--border);background:#000;object-fit:cover;cursor:zoom-in}
   .step-shots img:only-child{max-width:100%}
@@ -824,6 +842,16 @@
 </div>
 
 <div class="lightbox" id="lightbox" hidden></div>
+<div class="live-desktop" id="liveDesktop" hidden>
+  <div class="live-bar">
+    <span class="lb-dot"></span>
+    <span class="lb-title">实时桌面</span>
+    <span class="lb-sub" id="liveSub">只读 · 正在连接</span>
+    <button class="lb-close" id="liveClose" type="button" aria-label="关闭"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><line x1="6" y1="6" x2="18" y2="18"/><line x1="18" y1="6" x2="6" y2="18"/></svg></button>
+  </div>
+  <iframe class="live-frame" id="liveFrame" title="实时桌面" allow="clipboard-read; clipboard-write" referrerpolicy="no-referrer"></iframe>
+  <div class="live-empty" id="liveEmpty" hidden></div>
+</div>
 
 <!-- 账户 / 管理面板（共用一层，内容动态渲染） -->
 <div id="panelOverlay" hidden style="position:fixed;left:0;right:0;top:0;height:var(--app-h,100vh);background:rgba(0,0,0,.42);z-index:200;display:flex;align-items:flex-end;justify-content:center">
@@ -926,6 +954,78 @@ const welcomeView = $('welcomeView'), messagesView = $('messagesView');
 const composer = $('composer'), inputEl = $('input');
 const sendBtn = $('sendBtn'), stopBtn = $('stopBtn');
 const lightbox = $('lightbox');
+const liveDesktop = $('liveDesktop');
+const liveFrame = $('liveFrame');
+const liveSub = $('liveSub');
+const liveEmpty = $('liveEmpty');
+const liveCloseBtn = $('liveClose');
+const liveCache = { session: '', url: '', expiresAt: 0 };
+let liveClock = 0;
+
+// 桌面是「现在」的，不是某一刻的截图：服务端每次现取一个只读链接，浏览器直接 iframe 看，
+// 一张图都不进数据库。ttl 走短的（5 分钟），关掉就把 iframe 拆了，不占 VNC 连接数。
+function liveRemainText() {
+  const left = Math.max(0, Math.round((liveCache.expiresAt - Date.now()) / 1000));
+  const m = Math.floor(left / 60), sec = left % 60;
+  return '只读 · 剩 ' + m + ':' + String(sec).padStart(2, '0');
+}
+function startLiveClock() {
+  clearInterval(liveClock);
+  liveSub.textContent = liveRemainText();
+  liveClock = setInterval(() => {
+    if (!liveDesktop || liveDesktop.hidden) { clearInterval(liveClock); return; }
+    if (Date.now() >= liveCache.expiresAt) {
+      liveSub.textContent = '已过期';
+      try { liveFrame.src = 'about:blank'; } catch (e) {}
+      clearInterval(liveClock);
+      return;
+    }
+    liveSub.textContent = liveRemainText();
+  }, 1000);
+}
+async function openDesktopLive() {
+  if (!currentSessionId) return;
+  liveDesktop.hidden = false;
+  requestAnimationFrame(() => liveDesktop.classList.add('show'));
+  liveEmpty.hidden = true;
+  liveSub.textContent = '只读 · 正在连接';
+  try { liveFrame.src = 'about:blank'; } catch (e) {}
+  try {
+    // 同一次会话 60 秒内复用链接（服务端也有一层缓存），不重复开 VNC 会话
+    let link = null;
+    if (liveCache.session === currentSessionId && liveCache.url && liveCache.expiresAt - Date.now() > 30000) {
+      link = { url: liveCache.url, expiresAt: new Date(liveCache.expiresAt).toISOString() };
+    } else {
+      const r = await api('/api/agent/desktop?session_id=' + encodeURIComponent(currentSessionId) + '&ttl=300');
+      const j = await r.json().catch(() => ({}));
+      if (!r.ok || !j || !j.url) throw new Error((j && j.error) || '拿不到桌面链接');
+      link = j;
+      liveCache.session = currentSessionId;
+      liveCache.url = link.url;
+      liveCache.expiresAt = link.expiresAt ? Date.parse(link.expiresAt) : Date.now() + 300000;
+    }
+    liveCache.expiresAt = link.expiresAt ? Date.parse(link.expiresAt) : Date.now() + 300000;
+    liveFrame.src = link.url;
+    startLiveClock();
+  } catch (e) {
+    liveEmpty.hidden = false;
+    liveEmpty.textContent = String((e && e.message) || e);
+    liveSub.textContent = '连接失败';
+  }
+}
+function closeDesktopLive() {
+  clearInterval(liveClock);
+  if (liveDesktop) {
+    liveDesktop.classList.remove('show');
+    setTimeout(() => {
+      if (!liveDesktop) return;
+      if (liveDesktop.classList.contains('show')) return;
+      liveDesktop.hidden = true;
+      try { liveFrame.src = 'about:blank'; } catch (e) {}
+    }, 230);
+  }
+}
+if (liveCloseBtn) liveCloseBtn.onclick = () => closeDesktopLive();
 const scrollToBottomBtn = $('scrollToBottomBtn');
 const dockComposerSlot = $('dockComposerSlot');
 const welcomeComposerSlot = $('welcomeComposerSlot');
@@ -2476,7 +2576,7 @@ function renderAiMsg(m, idx) {
     };
   });
 
-  // 只为每个工具调用记下 IndexedDB 键；图片不主动显示在聊天里，
+// 只为每个工具调用记下 IndexedDB 键；图片不主动显示在聊天里，
   // 等用户点开该工具调用后，在详情最底下按需取（压缩副本，≤50KB）
   if (currentSessionId) {
     let toolOrd = 0;
@@ -2553,8 +2653,7 @@ function renderAgentMsg(m, idx) {
       const cls = anyRun ? 'running' : (anyErr ? 'error' : '');
       groups.push(p);
       bodyHtml += `<div class="step-line ${cls}" data-g="${groups.length - 1}"><span class="sl-text">${esc(stepTextOf(last))}</span>${p.items.length > 1 ? `<span class="sl-count">· 共 ${p.items.length} 步</span>` : ''}<span class="sl-arrow">›</span></div>`;
-      const shotImgs = p.items.filter(x => x.b && x.b.imageUrl).slice(-2).map(x => `<img src="${esc(x.b.imageUrl)}" alt="屏幕截图" data-shot>`).join('');
-      if (shotImgs) bodyHtml += `<div class="step-shots">${shotImgs}</div>`;
+      if (p.items.some(x => isScreenTool(x.b))) bodyHtml += LIVE_SHOT_HTML;
     } else {
       thinks.push(p.think);
       bodyHtml += `<div class="step-line" data-think="${thinks.length - 1}"><span class="sl-text">思考</span><span class="sl-arrow">›</span></div>`;
@@ -2585,8 +2684,8 @@ function renderAgentMsg(m, idx) {
       });
     };
   });
-  wrap.querySelectorAll('.step-shots img[data-shot]').forEach(el => {
-    el.onclick = () => openLightbox(el.src);
+  wrap.querySelectorAll('.live-shot-btn[data-live-shot]').forEach(el => {
+    el.onclick = () => openDesktopLive();
   });
   wrap.querySelectorAll('.step-line[data-think]').forEach(el => {
     el.onclick = () => showThinkDetail(thinks[Number(el.dataset.think)] || '');
@@ -2601,6 +2700,20 @@ function renderAgentMsg(m, idx) {
 
   return wrap;
 }
+
+// 这一步是否产出过屏幕画面（computer 截图）。图不再落库，只用来放「查看实时桌面」入口。
+function isScreenTool(b) {
+  if (!b || b.type !== 'tool') return false;
+  if (b.liveShot || b.shotSkipped || b.imageUrl) return true;
+  const n = String(b.name || '');
+  if (n === 'take_screenshot' || n === 'screenshot' || n === 'see') return true;
+  if (n === 'computer') {
+    const a = String((b.args && b.args.action) || '');
+    return !a || /see|screenshot|click|double_click|right_click|move|drag|zoom|scroll|type|key|dom/i.test(a);
+  }
+  return false;
+}
+var LIVE_SHOT_HTML = `<button class="live-shot-btn" type="button" data-live-shot><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="4" width="20" height="14" rx="2"/><path d="M8 21h8"/><path d="M12 18v3"/></svg>查看实时桌面</button>`;
 
 function shortPath(p) {
   const str = String(p || '');
@@ -2754,6 +2867,7 @@ function closeSidebarUiNow() {
   sidebarBackdrop.classList.remove('show');
 }
 function topLayerClose() {
+  if (liveDesktop && !liveDesktop.hidden) { closeDesktopLive(); return true; }
   if (lightbox && !lightbox.hidden) { lbClose(true); return true; }
   if (drawerOverlay.classList.contains('show')) {
     // 抽屉内的二级页（单步详情 / 思考全文）先退一级，而不是整块关掉
@@ -3870,7 +3984,14 @@ async function runStream(aiIdx, searchEnabled, agentMode) {
                 if (b && b.type === 'tool' && b.status === 'running') { bi = i; break; }
               }
               if (bi >= 0) {
-                loadShotInto(blocks[bi], o.image, () => { scheduleLiveDrawerRefresh(); schedulePaint(false); });
+                if (o.image.shot) {
+                  loadShotInto(blocks[bi], o.image, () => { scheduleLiveDrawerRefresh(); schedulePaint(false); });
+                } else {
+                  // 像素不进数据库：只记“这一步截过屏”，点开看此刻的桌面
+                  blocks[bi].liveShot = true;
+                  blocks[bi].imageMeta = { width: o.image.width || 0, height: o.image.height || 0, bytes: o.image.bytes || 0 };
+                  schedulePaint(false);
+                }
                 scheduleLiveDrawerRefresh();
               }
             }
@@ -4228,7 +4349,17 @@ async function resumeAgentRunInner(sessionId) {
       for (let i = msg.blocks.length - 1; i >= 0; i--) {
         if (msg.blocks[i] && msg.blocks[i].type === 'tool') { bi = i; break; }
       }
-      if (bi >= 0) loadShotInto(msg.blocks[bi], o.image, () => { schedulePaint(false); });
+      if (bi >= 0) {
+        const b = msg.blocks[bi];
+        if (o.image.shot) {
+          loadShotInto(b, o.image, () => { schedulePaint(false); });
+        } else {
+          b.liveShot = true;
+          b.imageMeta = { width: o.image.width || 0, height: o.image.height || 0, bytes: o.image.bytes || 0 };
+          schedulePaint(false);
+          scheduleLiveDrawerRefresh();
+        }
+      }
     }
 
     if (o.image && o.image.data) {
@@ -4597,15 +4728,18 @@ function showStepsDetail(steps, think, opts) {
         </div>`;
     }
 
+    // 截图不再落库：这里给的是「此刻」的桌面，而不是当时的画面
     if (b.imageUrl) {
       html += `<div class="step-section" data-shot-wrap>
           <div class="step-section-label">屏幕截图</div>
           ${shotCardHtml(b.imageUrl, b.imageMeta || {})}
         </div>`;
-    } else if (b.shotSkipped) {
-      html += `<div class="step-section" data-shot-skip>
-          <div class="step-section-label">屏幕截图</div>
-          <div class="code-box"><span class="muted">（按设置不保存截图）</span></div>
+    }
+    if (isScreenTool(b)) {
+      html += `<div class="step-section" data-live-section>
+          <div class="step-section-label">实时桌面</div>
+          ${LIVE_SHOT_HTML}
+          <div class="live-hint">截图不保存；打开看到的是机器现在的样子</div>
         </div>`;
     }
     return { html, argText, block: b, status: st };
@@ -4627,6 +4761,9 @@ function showStepsDetail(steps, think, opts) {
     }
     drawerBody.querySelectorAll('.shot-card img').forEach(el => {
       el.addEventListener('click', () => openLightbox(el.src));
+    });
+    drawerBody.querySelectorAll('.live-shot-btn[data-live-shot]').forEach(el => {
+      el.onclick = () => openDesktopLive();
     });
 
     // 历史消息的截图：原图已丢，按需从 IndexedDB 取压缩副本（只挂到当前这一页）
@@ -4693,8 +4830,7 @@ function showStepsDetail(steps, think, opts) {
       }
     }
     if (b.imageUrl) {
-      const skip = drawerBody.querySelector('[data-shot-skip]');
-      if (skip) skip.remove();          // 图到了就把「按设置不保存」那行换掉，别两条并存
+      drawerBody.querySelectorAll('[data-shot-skip]').forEach((el) => el.remove());
       const wrap = drawerBody.querySelector('[data-shot-wrap]');
       if (!wrap) {
         const sec = document.createElement('div');

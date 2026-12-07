@@ -907,8 +907,7 @@ export class AgentWorkflow extends WorkflowEntrypoint {
           }
 
           const { text: cleanText, images: shotsAll } = splitInlineImages(resultText);
-          const shots = shotsAll.filter((s) => !/^screen-ui/.test(String(s.label || '')));
-          const uiShotRaw = shotsAll.find((s) => /^screen-ui/.test(String(s.label || ''))) || null;
+          const shots = shotsAll;
           const shot = shots[0] || null;
           if (shot) {
             if (visionOk) {
@@ -931,19 +930,11 @@ export class AgentWorkflow extends WorkflowEntrypoint {
             } else {
               convo.push({ role: 'tool', tool_call_id: call.id, content: cleanText });
             }
-            // 界面只显示第一张（纯图）；优先用 JPEG 小图，跨数据中心也能立刻显示
-            const uiShot = uiShotRaw || shot;
+            const uiShot = shot;
             // 截图不长期保存：只在中转表里放一会儿，前端取走就删，没取走的 5 分钟后也自动清。
             // 事件里只留一个 shot id，所以 agent_events 不会因为图变大。
-            const shotId = await putShot(env, runId, uiShot.mime, uiShot.data, uiShot.bytes, uiShot.width, uiShot.height);
-            const evImg = { shot: shotId, mime: uiShot.mime, bytes: uiShot.bytes, name, width: uiShot.width, height: uiShot.height };
-            const b64 = String(uiShot.data || '');
-            const used = shotUiCount.get(runId) || 0;
-            if (uiShotRaw && b64 && b64.length <= SHOT_UI_MAX_B64 && used < SHOT_UI_PER_RUN) {
-              evImg.data = b64;
-              shotUiCount.set(runId, used + 1);
-            }
-            await emit({ image: evImg });
+            // 像素一概不进 D1：事件只说“这一步截过屏”，图去实时桌面看（/api/agent/desktop）
+            await emit({ image: { name, width: uiShot.width, height: uiShot.height, bytes: uiShot.bytes, live: true } });
           } else {
             convo.push({ role: 'tool', tool_call_id: call.id, content: cleanText });
           }
@@ -1110,9 +1101,10 @@ export default {
     if (path === '/api/agent/events' && request.method === 'GET') return withAuth(request, env, handleAgentEvents);
     if (path === '/api/agent/status' && request.method === 'GET') return withAuth(request, env, handleAgentStatus);
     if (path === '/api/agent/shot' && request.method === 'GET') return withAuth(request, env, handleAgentShot);
+    if (path === '/api/agent/desktop' && request.method === 'GET') return withAuth(request, env, handleAgentDesktop);
     if (path === '/api/agent/run' && request.method === 'GET') return withAuth(request, env, handleAgentRunInfo);
     if (path === '/api/version' && request.method === 'GET') {
-      return json({ build: '2026-12-06-1494' });
+      return json({ build: '2026-12-07-1496' });
     }
     if (path === '/api/models' && request.method === 'GET') return handleModels(request, env);
     if (path === '/api/diag/tools' && request.method === 'GET') return handleDiagTools(request, env);
@@ -2002,9 +1994,7 @@ async function appendAgentEvent(env, runId, seq, obj) {
   try {
     let payload = obj;
     if (payload && payload.image && payload.image.data) {
-      const b64 = String(payload.image.data);
-      const smallJpeg = /jpe?g/i.test(String(payload.image.mime || '')) && b64.length <= SHOT_UI_MAX_B64;
-      if (!smallJpeg) payload = { ...payload, image: { ...payload.image, data: undefined, dropped: true } };
+      payload = { ...payload, image: { ...payload.image, data: undefined, dropped: true } };
     }
     let data = JSON.stringify(payload);
     if (data.indexOf('base64,') !== -1) data = stripInlineBase64(data);
@@ -2217,8 +2207,11 @@ async function handleAgentEvents(request, env, auth) {
         try {
           const o = JSON.parse(d);
           if (o && o.image) {
-            if (!o.image.shot) { kill.push(Number(r.seq) || 0); return; }
-            d = JSON.stringify({ image: Object.assign({}, o.image, { data: undefined, dropped: true }) });
+            // 新事件只有一个「截过屏」标记（live），几百字节，留着让前端出入口；
+            // 老事件带 data / shot 的，60 秒后把像素和编号清掉。
+            if (o.image.data || o.image.shot) {
+              d = JSON.stringify({ image: { name: o.image.name, width: o.image.width, height: o.image.height, bytes: o.image.bytes, live: true } });
+            }
           }
         } catch (e) {}
       }
@@ -2860,7 +2853,6 @@ async function captureScreen(baseUrl, machineId, apiKey, headers, signal, opts =
   const shotPath = nextShotPath();
   const outPath = shotPath.replace('.png', '-view.png');   // 标注图（编号 + 网格 + 十字）
   const cleanPath = shotPath.replace('.png', '-clean.png'); // 纯图（无任何标注）
-  const uiPath = shotPath.replace('.png', '-ui.jpg');      // 给界面看的小图（JPEG）
   const jsonPath = shotPath.replace('.png', '-see.json');
   const cmd = [
     screenDisplayPreamble(),
@@ -2869,8 +2861,6 @@ async function captureScreen(baseUrl, machineId, apiKey, headers, signal, opts =
     `python3 /data/home/agent-tools/see.py --image ${shotPath} --out ${outPath} --width ${SCREEN_VIEW_WIDTH} --annotate ${annotate ? 1 : 0} --grid ${grid}${mark} > ${jsonPath} 2>/tmp/.yao-see-err.txt || { echo SEE_FAILED >&2; cat /tmp/.yao-see-err.txt >&2; exit 5; }`,
     // 纯图：同尺寸缩放，不画任何框/网格/十字；失败就退回标注图当纯图
     `python3 /data/home/agent-tools/see.py --image ${shotPath} --out ${cleanPath} --width ${SCREEN_VIEW_WIDTH} --annotate 0 --grid 0 >/dev/null 2>&1 || cp ${outPath} ${cleanPath} 2>/dev/null`,
-    // 界面用的小图：同画面转 JPEG（体积是 PNG 的 1/6 左右），走事件内联，跨机房也不会丢
-    `python3 -c "from PIL import Image;im=Image.open('${cleanPath}').convert('RGB');im.save('${uiPath}','JPEG',quality=72,optimize=True)" 2>/dev/null || true`,
     // 前台窗口：type 之前必须核对的那一行
     `echo "ACTIVE_WINDOW=$(xdotool getactivewindow getwindowname 2>/dev/null | head -1 | tr -d '\\n')"`,
     `cat ${jsonPath}`,
@@ -2937,15 +2927,11 @@ async function captureScreen(baseUrl, machineId, apiKey, headers, signal, opts =
   }
   let clean = null;
   try { clean = await readBoxImage(cleanPath); } catch (e) { if (isAbortError(e)) throw e; }
-  let ui = null;
-  try { ui = await readBoxImage(uiPath, 'image/jpeg'); } catch (e) { if (isAbortError(e)) throw e; }
   const result = {
     dataUrl: `data:image/png;base64,${btoa(binary)}`,
     bytes: buf.byteLength,
     cleanDataUrl: clean ? clean.dataUrl : '',
     cleanBytes: clean ? clean.bytes : 0,
-    uiDataUrl: ui ? ui.dataUrl : '',
-    uiBytes: ui ? ui.bytes : 0,
     activeWindow,
     screenW: meta.screen.w, screenH: meta.screen.h,
     viewW: meta.view.w, viewH: meta.view.h,
@@ -2980,8 +2966,6 @@ function shotWithImage(shot, prefix) {
   const parts = [];
   if (shot.cleanDataUrl) parts.push(`![screen-clean ${shot.viewW}x${shot.viewH}](${shot.cleanDataUrl})`);
   parts.push(`![screen-annotated ${shot.viewW}x${shot.viewH}](${shot.dataUrl})`);
-  // 给界面用的 JPEG：模型不需要（会被过滤掉），只为把图送到浏览器
-  if (shot.uiDataUrl) parts.push(`![screen-ui ${shot.viewW}x${shot.viewH}](${shot.uiDataUrl})`);
   return `${head}\n\n${parts.join('\n')}`;
 }
 
@@ -4703,10 +4687,6 @@ async function syncStorageStat(env) {
 // 跨机房 / 实例重启就拿不到，前端直接显示占位——能传就传，不能传当没有。
 const SHOT_TTL_MS = 60 * 60 * 1000;
 const SHOT_MAX = 1600000;
-// 界面缩略图：JPEG 压过的小图直接跟着 image 事件走，跨机房也能立刻显示（Cache 只在单个数据中心有效）
-const SHOT_UI_MAX_B64 = 300 * 1024;
-const SHOT_UI_PER_RUN = 6;
-const shotUiCount = new Map();
 const SHOT_CACHE_BASE = 'https://shot.yaonet.internal/';
 const shotMem = new Map();   // isolate 内存，最快的一档
 
@@ -4751,6 +4731,60 @@ async function takeShot(env, id) {
     while (shotMem.size > 20) shotMem.delete(shotMem.keys().next().value);
     return row;
   } catch (e) { return null; }
+}
+
+// 桌面直播链接：InstaBox 官方 streamUrl 能力（POST /v1/machines/{id}/desktop/stream）。
+// 链接本身就是「此刻的桌面」，浏览器直接 iframe 看，服务端不存任何像素。
+const desktopLinkCache = new Map();   // uid|machine -> { url, expiresAt, cachedAt }
+async function handleAgentDesktop(request, env, auth) {
+  const url = new URL(request.url);
+  const sid = String(url.searchParams.get('session_id') || '');
+  if (!sid) return json({ error: 'missing session_id' }, 400, request, env);
+  await ensureUserSchema(env);
+  if (!(await assertSessionOwner(env, sid, auth && auth.uid))) return json({ error: '无权查看' }, 403, request, env);
+  let me = null;
+  try {
+    me = await env.DB.prepare('SELECT ib_key, ib_machine FROM users WHERE id = ?').bind(auth.uid).first();
+  } catch (e) { me = null; }
+  if (!me || !me.ib_key) return json({ error: '还没有配置你自己的 InstaBox，去「账户」里填 Key 和机器 ID' }, 400, request, env);
+  let apiKey = '';
+  try { apiKey = await decryptSecret(env, me.ib_key); } catch (e) { return json({ error: 'InstaBox Key 解密失败，请重新保存一次' }, 400, request, env); }
+  const machine = String(me.ib_machine || '').trim();
+  if (!machine) return json({ error: '没填机器 ID，去「账户」里补一下' }, 400, request, env);
+
+  // 60 秒内复用同一个链接：反复点「看桌面」不该把 VNC 会话堆到 8 个上限
+  const ck = auth.uid + '|' + machine;
+  const hit = desktopLinkCache.get(ck);
+  if (hit && Date.now() - hit.cachedAt < 60000 && Date.parse(hit.expiresAt) - Date.now() > 30000) {
+    return json({ url: hit.url, expiresAt: hit.expiresAt, cached: true }, 200, request, env);
+  }
+  const ttlSeconds = Math.max(60, Math.min(900, Number(url.searchParams.get('ttl') || 300)));
+  let res;
+  try {
+    res = await fetch(`https://api.instabox.sh/v1/machines/${encodeURIComponent(machine)}/desktop/stream`, {
+      method: 'POST',
+      headers: { 'Authorization': `Bearer ${apiKey}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ viewOnly: true, ttlSeconds }),
+    });
+  } catch (e) {
+    return json({ error: '连不上 InstaBox：' + ((e && e.message) || e) }, 502, request, env);
+  }
+  const text = await res.text();
+  let j = null;
+  try { j = JSON.parse(text); } catch (e) {}
+  if (!res.ok) {
+    const code = (j && j.error && j.error.code) || '';
+    const hint = code === 'permission_denied'
+      ? '这个链接只能用「个人 Key」生成（工作区 Key 不行），且需要 machines:write 权限。'
+      : (code === 'not_running' || code === 'machine_not_running' ? '机器没在运行，先启动它。' : '');
+    return json({ error: '生成桌面链接失败（' + res.status + '）：' + ((j && j.error && j.error.message) || text.slice(0, 200)) + (hint ? ' ' + hint : '') }, 502, request, env);
+  }
+  const link = (j && (j.url || (j.data && j.data.url))) || '';
+  const expiresAt = (j && (j.expiresAt || (j.data && j.data.expiresAt))) || new Date(Date.now() + ttlSeconds * 1000).toISOString();
+  if (!link) return json({ error: 'InstaBox 没返回链接：' + text.slice(0, 160) }, 502, request, env);
+  desktopLinkCache.set(ck, { url: link, expiresAt, cachedAt: Date.now() });
+  while (desktopLinkCache.size > 50) desktopLinkCache.delete(desktopLinkCache.keys().next().value);
+  return json({ url: link, expiresAt }, 200, request, env);
 }
 
 async function handleAgentShot(request, env, auth) {
