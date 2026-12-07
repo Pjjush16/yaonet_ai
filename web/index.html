@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover, interactive-widget=resizes-content">
 <title>YAONET</title>
 <script>(function(){try{if(/^\/s\/[a-z2-9]{6,16}\/?$/.test(location.pathname))document.documentElement.classList.add('share-mode');}catch(e){}})();</script>
-<meta name="yaonet-build" content="2026-12-07-1507">
+<meta name="yaonet-build" content="2026-12-07-1508">
 <link rel="icon" href="/favicon.ico" sizes="any">
 <link rel="apple-touch-icon" href="/apple-touch-icon.png">
 <link href="https://fonts.googleapis.com/css2?family=Manrope:wght@400;500;600;700;800&display=swap" rel="stylesheet">
@@ -759,6 +759,11 @@
 .ss-x{border:none;background:none;color:var(--text-3);width:30px;height:30px;font-size:1rem;cursor:pointer;border-radius:8px}
 .ss-body{padding:2px 14px 6px}
 .ss-note{margin:0 4px 12px;font-size:.82rem;line-height:1.65;color:var(--text-3)}
+.ss-grid{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+.ss-chip{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;height:52px;border:1px solid var(--border);background:var(--bg);border-radius:12px;color:var(--text);font:inherit;cursor:pointer;transition:transform .12s ease,background .15s ease}
+.ss-chip:active{transform:scale(.97);background:var(--accent-soft)}
+.ss-chip b{font-size:.9rem;font-weight:600}
+.ss-chip small{font-size:.7rem;color:var(--text-3)}
 .ss-opt{width:100%;display:flex;align-items:center;justify-content:space-between;gap:12px;padding:13px 14px;margin-bottom:8px;border:1px solid var(--border);background:var(--bg);border-radius:12px;text-align:left;cursor:pointer;color:var(--text);font:inherit;transition:transform .12s ease,background .15s ease}
 .ss-opt:active{transform:scale(.985)}
 .ss-opt div{display:flex;flex-direction:column;gap:2px}
@@ -3796,18 +3801,25 @@ function selectMsgRange(msgEl, x, y) {
 }
 
 /* ===== 分享短链 ===== */
-let shareText = '';
-function openShareSheet(text) {
+let shareText = '', shareMid = null;
+function openShareSheet(text, mid) {
   const sheet = document.getElementById('shareSheet');
   const body = document.getElementById('ssBody');
   if (!sheet || !body) return;
   closeCtxMenu();
   shareText = text || '';
+  shareMid = (mid === null || mid === undefined || !Number.isFinite(Number(mid))) ? null : Number(mid);
   body.dataset.url = '';
   body.innerHTML = [
-    '<p class="ss-note">生成一条只读短链，拿到链接的人不用登录就能看；到期自动删除，不留底。</p>',
-    '<button class="ss-opt" data-ttl="24h" type="button"><div><b>24 小时</b><small>到期即删，最省库</small></div><span class="ss-arrow">›</span></button>',
-    '<button class="ss-opt" data-ttl="7d" type="button"><div><b>7 天</b><small>最长有效期，适合慢慢发</small></div><span class="ss-arrow">›</span></button>'
+    '<p class="ss-note">生成一条只读短链，谁拿到都能看，不用登录；到期自动失效，删掉这条会话也会立刻消失。</p>',
+    '<div class="ss-grid">',
+    '<button class="ss-chip" data-min="5" type="button"><b>5 分钟</b><small>发完就撤</small></button>',
+    '<button class="ss-chip" data-min="60" type="button"><b>1 小时</b><small>临时看</small></button>',
+    '<button class="ss-chip" data-min="360" type="button"><b>6 小时</b><small>半天</small></button>',
+    '<button class="ss-chip" data-min="1440" type="button"><b>24 小时</b><small>一天</small></button>',
+    '<button class="ss-chip" data-min="4320" type="button"><b>3 天</b><small>慢慢看</small></button>',
+    '<button class="ss-chip" data-min="10080" type="button"><b>7 天</b><small>上限</small></button>',
+    '</div>'
   ].join('');
   sheet.hidden = false;
   requestAnimationFrame(() => sheet.classList.add('show'));
@@ -3818,12 +3830,15 @@ function closeShareSheet() {
   sheet.classList.remove('show');
   setTimeout(() => { if (!sheet.classList.contains('show')) sheet.hidden = true; }, 240);
 }
-async function createShare(ttl) {
+async function createShare(minutes) {
   const body = document.getElementById('ssBody');
   if (!body) return;
   body.innerHTML = '<p class="ss-note">正在生成短链…</p>';
   try {
-    const res = await api('/api/share', { method: 'POST', body: JSON.stringify({ text: shareText, ttl }) });
+    const res = await api('/api/share', {
+      method: 'POST',
+      body: JSON.stringify({ text: shareText, minutes, session_id: currentSessionId, message_id: shareMid })
+    });
     const j = await res.json().catch(() => ({}));
     if (!res.ok) throw new Error(j.error || '生成失败');
     renderShareResult(j);
@@ -3831,12 +3846,17 @@ async function createShare(ttl) {
     body.innerHTML = '<p class="ss-note">' + esc(e.message || '生成失败，再试一次') + '</p>';
   }
 }
+function fmtShareTTL(minutes) {
+  const m = Number(minutes) || 0;
+  if (m < 60) return m + ' 分钟';
+  if (m < 1440) return Math.round(m / 60 * 10) / 10 + ' 小时';
+  return Math.round(m / 1440 * 10) / 10 + ' 天';
+}
 function renderShareResult(j) {
   const body = document.getElementById('ssBody');
   if (!body || !j || !j.url) return;
   body.dataset.url = j.url;
-  const ms = Math.max(0, Number(j.expires_at || 0) - Date.now());
-  const left = ms >= 86400000 ? Math.round(ms / 86400000) + ' 天内有效' : Math.max(1, Math.round(ms / 3600000)) + ' 小时内有效';
+  const left = '有效期 ' + fmtShareTTL(j.minutes) + '，到期自动删除';
   body.innerHTML = [
     '<div class="ss-result">',
     '<div class="ss-link">' + esc(j.url) + '</div>',
@@ -3844,7 +3864,7 @@ function renderShareResult(j) {
     '<button class="ss-btn" data-ss="copy" type="button">复制链接</button>',
     '<button class="ss-btn primary" data-ss="native" type="button">发出去</button>',
     '</div>',
-    '<div class="ss-exp">' + esc(left) + ' · 到期自动删除</div>',
+    '<div class="ss-exp">' + esc(left) + '</div>',
     '</div>'
   ].join('');
   try { navigator.clipboard.writeText(j.url); toastMsg('链接已复制'); } catch (e) {}
@@ -3908,8 +3928,8 @@ document.addEventListener('pointerdown', (e) => {
   sheet.addEventListener('click', async (e) => {
     const t = e.target;
     if (t.closest('[data-ss="close"]')) return closeShareSheet();
-    const opt = t.closest('[data-ttl]');
-    if (opt) return createShare(opt.dataset.ttl);
+    const opt = t.closest('[data-min]');
+    if (opt) return createShare(Number(opt.dataset.min));
     const btn = t.closest('[data-ss]');
     if (!btn) return;
     const act = btn.dataset.ss;
@@ -3938,7 +3958,12 @@ async function bootShare(slug) {
     const j = await res.json();
     body.innerHTML = renderMd(j.text || '');
     const ms = Math.max(0, Number(j.expires_at || 0) - Date.now());
-    if (exp) exp.textContent = ms > 0 ? ('剩余约 ' + (ms >= 86400000 ? Math.round(ms / 86400000) + ' 天' : Math.max(1, Math.round(ms / 3600000)) + ' 小时')) : '即将失效';
+    if (exp) {
+      const leftText = ms >= 86400000 ? Math.round(ms / 86400000) + ' 天'
+        : ms >= 3600000 ? Math.round(ms / 3600000) + ' 小时'
+        : Math.max(1, Math.round(ms / 60000)) + ' 分钟';
+      exp.textContent = ms > 0 ? ('剩余约 ' + leftText) : '即将失效';
+    }
     if (meta) {
       const d = new Date(Number(j.created_at) || Date.now());
       meta.textContent = '分享于 ' + d.getFullYear() + '/' + (d.getMonth() + 1) + '/' + d.getDate() + ' ' +
@@ -3988,7 +4013,7 @@ if (ctxMenu) ctxMenu.addEventListener('click', async (e) => {
     const pt = ctxPoint;
     selectMsgRange(msgEl, pt && pt.x, pt && pt.y);
   } else if (act === 'share') {
-    openShareSheet(text);
+    openShareSheet(text, m && m.id);
   } else if (act === 'export') {
     closeCtxMenu();
     const d = new Date();

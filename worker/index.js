@@ -1108,7 +1108,7 @@ export default {
     if (path === '/api/agent/desktop' && request.method === 'GET') return withAuth(request, env, handleAgentDesktop);
     if (path === '/api/agent/run' && request.method === 'GET') return withAuth(request, env, handleAgentRunInfo);
     if (path === '/api/version' && request.method === 'GET') {
-      return json({ build: '2026-12-07-1507' });
+      return json({ build: '2026-12-07-1508' });
     }
     if (path === '/api/models' && request.method === 'GET') return handleModels(request, env);
     if (path === '/api/diag/tools' && request.method === 'GET') return handleDiagTools(request, env);
@@ -3774,8 +3774,8 @@ function json(obj, status, req, env) { return new Response(JSON.stringify(obj), 
 // ===== 分享短链 =====
 // 只存纯文本、只活 24 小时或 7 天，过期就删。表很轻：一段 1KB 的回复 ≈ 10 行索引之外的数据。
 const SHARE_MAX_LEN = 32 * 1024;
-const SHARE_TTL_24H = 24 * 3600 * 1000;
-const SHARE_TTL_7D = 7 * 24 * 3600 * 1000;
+const SHARE_MIN_MINUTES = 1;
+const SHARE_MAX_MINUTES = 7 * 24 * 60;
 const SHARE_PER_USER = 50;
 let shareSchemaReady = false;
 async function ensureShareTable(env) {
@@ -3784,10 +3784,16 @@ async function ensureShareTable(env) {
     slug TEXT PRIMARY KEY,
     text TEXT NOT NULL,
     user_id TEXT,
+    session_id TEXT,
+    message_id INTEGER,
     created_at INTEGER NOT NULL,
     expires_at INTEGER NOT NULL,
     hits INTEGER NOT NULL DEFAULT 0
   )`).run();
+  // 早先建过的表没有关联列，补上；删会话时靠 session_id 级联清
+  for (const col of ['session_id TEXT', 'message_id INTEGER']) {
+    try { await env.DB.prepare(`ALTER TABLE shares ADD COLUMN ${col}`).run(); } catch (e) {}
+  }
   try { await env.DB.prepare('CREATE INDEX IF NOT EXISTS idx_shares_exp ON shares (expires_at)').run(); } catch (e) {}
   shareSchemaReady = true;
 }
@@ -3806,9 +3812,20 @@ async function handleShareCreate(request, env) {
     const raw = String(body.text || '');
     if (!raw.trim()) return json({ error: '内容为空' }, 400, req, env);
     const text = raw.length > SHARE_MAX_LEN ? raw.slice(0, SHARE_MAX_LEN) : raw;
-    const ttl = body.ttl === '7d' ? SHARE_TTL_7D : SHARE_TTL_24H;
+    // 时长粒度到分钟：1 分钟 ~ 7 天；老客户端传 ttl 也能认
+    let minutes = Number(body.minutes);
+    if (!Number.isFinite(minutes) || minutes <= 0) {
+      minutes = body.ttl === '7d' ? SHARE_MAX_MINUTES : (body.ttl === '24h' ? 1440 : 1440);
+    }
+    minutes = Math.round(Math.min(SHARE_MAX_MINUTES, Math.max(SHARE_MIN_MINUTES, minutes)));
+    const ttlMs = minutes * 60 * 1000;
+    const sid = String(body.session_id || '');
+    const mid = Number(body.message_id);
     const now = Date.now();
     await ensureShareTable(env);
+    if (sid && !(await assertSessionOwner(env, sid, auth && auth.uid))) {
+      return json({ error: '无权分享这个会话' }, 403, req, env);
+    }
     // 懒清理：每次生成顺手把过期的删掉，不另开定时任务
     try { await env.DB.prepare('DELETE FROM shares WHERE expires_at < ?').bind(now).run(); } catch (e) {}
     let active = 0;
@@ -3822,8 +3839,8 @@ async function handleShareCreate(request, env) {
     for (let i = 0; i < 5 && !slug; i++) {
       const cand = shareSlug();
       try {
-        await env.DB.prepare('INSERT INTO shares (slug, text, user_id, created_at, expires_at, hits) VALUES (?, ?, ?, ?, ?, 0)')
-          .bind(cand, text, (auth && auth.uid) || '', now, now + ttl).run();
+        await env.DB.prepare('INSERT INTO shares (slug, text, user_id, session_id, message_id, created_at, expires_at, hits) VALUES (?, ?, ?, ?, ?, ?, ?, 0)')
+          .bind(cand, text, (auth && auth.uid) || '', sid || null, Number.isFinite(mid) ? mid : null, now, now + ttlMs).run();
         slug = cand;
       } catch (e) {}
     }
@@ -3831,8 +3848,8 @@ async function handleShareCreate(request, env) {
     return json({
       slug,
       url: 'https://ai.yaonet.de5.net/s/' + slug,
-      expires_at: now + ttl,
-      ttl: ttl === SHARE_TTL_7D ? '7d' : '24h'
+      expires_at: now + ttlMs,
+      minutes
     }, 200, req, env);
   });
 }
@@ -4744,6 +4761,11 @@ async function dropSessionData(env, sessionId) {
   } catch (e) {}
   try { await env.DB.prepare('DELETE FROM agent_events WHERE run_id IN (SELECT id FROM agent_runs WHERE session_id = ?)').bind(sessionId).run(); } catch (e) {}
   try { await env.DB.prepare('DELETE FROM agent_runs WHERE session_id = ?').bind(sessionId).run(); } catch (e) {}
+  try {
+    const sh = await env.DB.prepare('SELECT COALESCE(SUM(LENGTH(text)),0) AS b FROM shares WHERE session_id = ?').bind(sessionId).first();
+    freed += Number((sh && sh.b) || 0);
+  } catch (e) {}
+  try { await env.DB.prepare('DELETE FROM shares WHERE session_id = ?').bind(sessionId).run(); } catch (e) {}
   try { await env.DB.prepare('DELETE FROM messages WHERE session_id = ?').bind(sessionId).run(); } catch (e) {}
   try { await env.DB.prepare('DELETE FROM sessions WHERE id = ?').bind(sessionId).run(); } catch (e) {}
   return freed;
