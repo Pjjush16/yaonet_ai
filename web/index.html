@@ -4,7 +4,7 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover, interactive-widget=resizes-content">
 <title>YAONET</title>
-<meta name="yaonet-build" content="2026-12-06-1491">
+<meta name="yaonet-build" content="2026-12-07-1499">
 <link rel="icon" href="/favicon.ico" sizes="any">
 <link rel="apple-touch-icon" href="/apple-touch-icon.png">
 <link href="https://fonts.googleapis.com/css2?family=Manrope:wght@400;500;600;700;800&display=swap" rel="stylesheet">
@@ -592,9 +592,13 @@
   .shot-meta .dot{width:5px;height:5px;border-radius:50%;background:#22c55e;flex:0 0 auto}
   .shot-meta span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
   .drawer-panel .shot-card{max-width:none}
-  .live-shot-btn{display:inline-flex;align-items:center;gap:6px;height:30px;padding:0 11px;margin:2px 0 12px;border:1px solid var(--border);border-radius:9px;background:var(--surface);color:var(--accent);font-size:12.5px;font-weight:500;cursor:pointer;transition:background .15s,border-color .15s,transform .12s}
-  .live-shot-btn:active{transform:scale(.97);background:var(--accent-soft)}
-  .live-shot-btn svg{width:14px;height:14px}
+  .live-shot-btn{display:flex;align-items:center;gap:10px;width:100%;padding:10px 12px;border:1px solid var(--border);border-radius:12px;background:var(--surface);color:var(--text);cursor:pointer;text-align:left;transition:background .15s,border-color .15s,transform .12s}
+  .live-shot-btn:active{transform:scale(.985);background:var(--accent-soft)}
+  .live-shot-btn .ls-icon{width:18px;height:18px;flex:0 0 auto;color:var(--accent)}
+  .live-shot-btn .ls-text{flex:1;min-width:0;display:flex;flex-direction:column;gap:2px}
+  .live-shot-btn .ls-t{font-size:13px;font-weight:500;color:var(--accent);line-height:1.25}
+  .live-shot-btn .ls-s{font-size:11.5px;color:var(--text-3);line-height:1.3}
+  .live-shot-btn .ls-arrow{flex:0 0 auto;color:var(--text-3);font-size:15px;line-height:1}
   .live-hint{font-size:11.5px;color:var(--text-3);margin-top:2px}
   /* 实时桌面：整屏黑底，iframe 填满，顶部一条工具条 */
   .live-desktop{position:fixed;inset:0;z-index:2100;background:#0a0b0d;display:flex;flex-direction:column;opacity:0;transition:opacity .22s ease}
@@ -603,11 +607,13 @@
   .live-bar{display:flex;align-items:center;gap:10px;padding:calc(8px + env(safe-area-inset-top)) 14px 8px;background:rgba(20,21,24,.92);color:#e8eae9;border-bottom:1px solid rgba(255,255,255,.07)}
   .live-bar .lb-dot{width:7px;height:7px;border-radius:50%;background:#22c55e;box-shadow:0 0 0 1px rgba(34,197,94,.3);animation:livePulse 1.8s ease-in-out infinite}
   .live-bar .lb-title{font-size:13px;font-weight:600;letter-spacing:.2px;flex:0 0 auto}
-  .live-bar .lb-sub{font-size:11.5px;color:#8d949a;margin-left:auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-variant-numeric:tabular-nums;padding-left:8px}
+  .live-bar .lb-sub{font-size:11.5px;color:#8d949a;margin-left:auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-variant-numeric:tabular-nums;padding-left:8px;padding-right:2px}
   .live-bar .lb-close{width:30px;height:30px;flex:0 0 auto;border:none;border-radius:8px;background:rgba(255,255,255,.08);color:#e8eae9;display:grid;place-items:center;cursor:pointer}
   .live-bar .lb-close:active{background:rgba(255,255,255,.16)}
   .live-frame{flex:1;width:100%;border:0;background:#0a0b0d}
-  .live-empty{position:absolute;inset:44px 0 0;display:grid;place-items:center;color:#8d949a;font-size:13px;text-align:center;padding:0 24px;line-height:1.7;white-space:pre-wrap;word-break:break-word}
+  .live-empty{position:absolute;inset:44px 0 0;display:flex;align-items:center;justify-content:center;color:#8d949a;font-size:13px;text-align:center;padding:0 24px;line-height:1.7}
+  .live-empty .le-inner{max-width:300px}
+  .live-empty .le-body{white-space:pre-wrap;word-break:break-word}
   .live-empty .le-title{display:block;color:#e8eae9;font-size:14px;margin-bottom:8px;font-weight:600}
   .live-empty .le-body{display:block;max-width:520px;margin:0 auto}
   @keyframes livePulse{0%,100%{opacity:1}50%{opacity:.4}}
@@ -1012,7 +1018,7 @@ async function openDesktopLive() {
   } catch (e) {
     liveEmpty.hidden = false;
     const em = String((e && e.message) || e);
-    liveEmpty.innerHTML = '<span class="le-title">看不到桌面</span><span class="le-body">' + esc(em.slice(0, 180)) + '</span>';
+    liveEmpty.innerHTML = '<div class="le-inner"><span class="le-title">看不到桌面</span><span class="le-body">' + esc(em.slice(0, 110)) + '</span></div>';
     liveSub.textContent = '连接失败';
   }
 }
@@ -2656,7 +2662,6 @@ function renderAgentMsg(m, idx) {
       const cls = anyRun ? 'running' : (anyErr ? 'error' : '');
       groups.push(p);
       bodyHtml += `<div class="step-line ${cls}" data-g="${groups.length - 1}"><span class="sl-text">${esc(stepTextOf(last))}</span>${p.items.length > 1 ? `<span class="sl-count">· 共 ${p.items.length} 步</span>` : ''}<span class="sl-arrow">›</span></div>`;
-      if (p.items.some(x => isScreenTool(x.b))) bodyHtml += LIVE_SHOT_HTML;
     } else {
       thinks.push(p.think);
       bodyHtml += `<div class="step-line" data-think="${thinks.length - 1}"><span class="sl-text">思考</span><span class="sl-arrow">›</span></div>`;
@@ -2687,9 +2692,6 @@ function renderAgentMsg(m, idx) {
       });
     };
   });
-  wrap.querySelectorAll('.live-shot-btn[data-live-shot]').forEach(el => {
-    el.onclick = () => openDesktopLive();
-  });
   wrap.querySelectorAll('.step-line[data-think]').forEach(el => {
     el.onclick = () => showThinkDetail(thinks[Number(el.dataset.think)] || '');
   });
@@ -2716,7 +2718,7 @@ function isScreenTool(b) {
   }
   return false;
 }
-var LIVE_SHOT_HTML = `<button class="live-shot-btn" type="button" data-live-shot><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="4" width="20" height="14" rx="2"/><path d="M8 21h8"/><path d="M12 18v3"/></svg>查看实时桌面</button>`;
+var LIVE_SHOT_HTML = `<button class="live-shot-btn" type="button" data-live-shot><svg class="ls-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="4" width="20" height="14" rx="2"/><path d="M8 21h8"/><path d="M12 18v3"/></svg><span class="ls-text"><span class="ls-t">查看实时桌面</span><span class="ls-s">只读 · 打开看到的是机器现在的样子</span></span><span class="ls-arrow">›</span></button>`;
 
 function shortPath(p) {
   const str = String(p || '');
@@ -4731,18 +4733,13 @@ function showStepsDetail(steps, think, opts) {
         </div>`;
     }
 
-    // 截图不再落库：这里给的是「此刻」的桌面，而不是当时的画面
-    if (b.imageUrl) {
+    // 截图不再落库：原来放截图的位置，现在直接是「此刻的桌面」入口。
+    // 历史消息若还留着 IndexedDB 压缩副本，图仍在上方，入口排在它下面。
+    if (b.imageUrl || isScreenTool(b)) {
       html += `<div class="step-section" data-shot-wrap>
           <div class="step-section-label">屏幕截图</div>
-          ${shotCardHtml(b.imageUrl, b.imageMeta || {})}
-        </div>`;
-    }
-    if (isScreenTool(b)) {
-      html += `<div class="step-section" data-live-section>
-          <div class="step-section-label">实时桌面</div>
-          ${LIVE_SHOT_HTML}
-          <div class="live-hint">截图不保存；打开看到的是机器现在的样子</div>
+          ${b.imageUrl ? shotCardHtml(b.imageUrl, b.imageMeta || {}) : ''}
+          ${isScreenTool(b) ? LIVE_SHOT_HTML : ''}
         </div>`;
     }
     return { html, argText, block: b, status: st };
