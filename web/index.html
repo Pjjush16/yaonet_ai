@@ -4,7 +4,7 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover, interactive-widget=resizes-content">
 <title>YAONET</title>
-<meta name="yaonet-build" content="2026-12-07-1503">
+<meta name="yaonet-build" content="2026-12-07-1504">
 <link rel="icon" href="/favicon.ico" sizes="any">
 <link rel="apple-touch-icon" href="/apple-touch-icon.png">
 <link href="https://fonts.googleapis.com/css2?family=Manrope:wght@400;500;600;700;800&display=swap" rel="stylesheet">
@@ -457,9 +457,7 @@
   .msg.enter{animation:msgIn .36s var(--ease-ios) both}
   .msg.user.enter{animation:msgInRight .32s var(--ease-ios) both}
 
-  /* 手指压在气泡上：轻微内缩，跟 iOS 的按压一致 */
-  .msg{transition:transform .18s var(--ease-out)}
-  .msg:active{transform:scale(.995)}
+  /* 气泡不做按压内缩：长消息按下时整块缩一点点，视觉上就是“往下一沉”，已按用户要求移除 */
 
   /* 操作栏三颗按钮依次浮现（30ms 一档），不是一起“啪”出来 */
   @keyframes actIn{from{opacity:0;transform:translateY(3px) scale(.94)}to{opacity:1;transform:none}}
