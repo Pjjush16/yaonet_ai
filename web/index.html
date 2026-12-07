@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover, interactive-widget=resizes-content">
 <title>YAONET</title>
 <script>(function(){try{if(/^\/s\/[a-z2-9]{6,16}\/?$/.test(location.pathname))document.documentElement.classList.add('share-mode');}catch(e){}})();</script>
-<meta name="yaonet-build" content="2026-12-07-1515">
+<meta name="yaonet-build" content="2026-12-07-1521">
 <link rel="icon" href="/favicon.ico" sizes="any">
 <link rel="apple-touch-icon" href="/apple-touch-icon.png">
 <link href="https://fonts.googleapis.com/css2?family=Manrope:wght@400;500;600;700;800&display=swap" rel="stylesheet">
@@ -791,6 +791,7 @@
 .mp-row.on .mp-check{background:var(--accent);border-color:var(--accent)}
 .mp-msgwrap{flex:1;min-width:0}
 .mp-ph{font-size:.85rem;line-height:1.6;color:var(--text-2);display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;word-break:break-word;padding:2px 0 10px}
+.mp-hint{font-size:.75rem;line-height:1.5;color:var(--text-3);opacity:.9;padding:6px 0 10px}
 .mp-older{display:block;margin:10px auto 18px;height:32px;padding:0 15px;border-radius:16px;border:1px solid var(--border);background:var(--surface);color:var(--text-3);font:inherit;font-size:.79rem;cursor:pointer}
 .mp-older:disabled{opacity:.6}
 .mp-msg{pointer-events:none}
@@ -3891,23 +3892,29 @@ function selectMsgRange(msgEl, x, y) {
 
 /* ===== 分享短链 ===== */
 let shareText = '', shareMid = null;
-let pickerSel = new Set();      // 存 message id：翻页插更早消息时索引会漂
 let pickerMode = 'share';       // share | delete：同一个多选页，底部按钮换文案
 let shareIds = null;            // 分享只传 id，正文不再复制进 shares 表
-let delIds = [];
-let mpMap = new Map();          // id -> 消息
-let mpIdx = new Map();          // id -> 在 currentMessages 里的下标
-let mpRows = new Map();         // id -> 行
+let mpSel = new Set();          // 存消息对象本身：翻页插更早消息、临时消息没有 id，都不会错位
+let delMsgs = [];
+let mpRows = new Map();         // 消息对象 -> 行
+let mpIdxMap = new Map();       // 消息对象 -> 在 currentMessages 里的下标
 let mpObs = null;
 let mpAlignTimers = [];
 const MP_CHECK_SVG = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>';
 
 function pickerTimes(m) { return fmtMsgTime(m) || ''; }
 
+function pickerHasBody(m) {
+  if (!m) return false;
+  if (String(m.content || '').trim()) return true;
+  if (Array.isArray(m.blocks) && m.blocks.some((b) => b && b.type === 'text' && String(b.text || '').trim())) return true;
+  return false;
+}
+
 function syncPickerFoot() {
   const count = document.getElementById('mpCount');
   const btn = document.getElementById('mpShare');
-  const n = pickerSel.size;
+  const n = mpSel.size;
   const label = pickerMode === 'delete' ? '删除' : '分享';
   if (count) count.textContent = '已选 ' + n + ' 条';
   if (btn) {
@@ -3916,25 +3923,25 @@ function syncPickerFoot() {
     btn.classList.toggle('danger', pickerMode === 'delete');
   }
   const allBtn = document.querySelector('.mp-all');
-  const total = document.querySelectorAll('.mp-row').length;
+  const total = currentMessages.filter(Boolean).length;
   if (allBtn) allBtn.textContent = (n > 0 && n >= total) ? '全不选' : '全选';
 }
 
 function togglePickerRow(row) {
-  const mid = row.dataset.mid;
-  if (pickerSel.has(mid)) pickerSel.delete(mid); else pickerSel.add(mid);
-  row.classList.toggle('on', pickerSel.has(mid));
+  const m = row && row._msg;
+  if (!m) return;
+  if (mpSel.has(m)) mpSel.delete(m); else mpSel.add(m);
+  row.classList.toggle('on', mpSel.has(m));
   syncPickerFoot();
 }
 
 function materializePickerRow(row) {
   if (!row || row.dataset.ph !== '1') return;
   row.dataset.ph = '0';
-  const mid = row.dataset.mid;
-  const m = mpMap.get(mid);
+  const m = row._msg;
   const wrap = row.querySelector('.mp-msgwrap');
   if (!m || !wrap) return;
-  const gi = mpIdx.has(mid) ? mpIdx.get(mid) : 0;
+  const gi = mpIdxMap.has(m) ? mpIdxMap.get(m) : 0;
   let el = null;
   try {
     el = m.role === 'user' ? renderUserMsg(m) : (m.agent_mode ? renderAgentMsg(m, gi) : renderAiMsg(m, gi));
@@ -3949,14 +3956,22 @@ function materializePickerRow(row) {
     t.textContent = msgPlainText(m);
     wrap.appendChild(t);
   }
+  // 只有工具步骤、没有正文的那条：说清它是什么，用户才知道自己在删什么
+  if (m.role !== 'user' && !pickerHasBody(m)) {
+    const hint = document.createElement('div');
+    hint.className = 'mp-hint';
+    const hasSteps = (Array.isArray(m.blocks) && m.blocks.length) || (Array.isArray(m.tool_calls) && m.tool_calls.length);
+    hint.textContent = hasSteps ? '这条没有正文，只留下了工具步骤' : '这条是空的，没有内容';
+    wrap.appendChild(hint);
+  }
 }
 
 function newPickerRow(m) {
-  const mid = String(m.id);
   const row = document.createElement('div');
-  row.className = 'mp-row' + (pickerSel.has(mid) ? ' on' : '');
-  row.dataset.mid = mid;
+  row.className = 'mp-row' + (mpSel.has(m) ? ' on' : '');
+  row.dataset.mid = m.id != null ? String(m.id) : '';
   row.dataset.ph = '1';
+  row._msg = m;
   const chk = document.createElement('div');
   chk.className = 'mp-check';
   chk.innerHTML = MP_CHECK_SVG;
@@ -3965,8 +3980,9 @@ function newPickerRow(m) {
   const ph = document.createElement('div');
   ph.className = 'mp-ph';
   const t = pickerTimes(m);
+  const body = msgPlainText(m).replace(/\s+/g, ' ').trim().slice(0, 160);
   ph.textContent = (m.role === 'user' ? '你' : 'YAONET AI') + (t ? ' · ' + t : '') + '：' +
-    (msgPlainText(m).replace(/\s+/g, ' ').trim().slice(0, 160) || '（空消息）');
+    (body || (m.role === 'user' ? '（图片）' : '（没有正文，只有工具步骤）'));
   wrap.appendChild(ph);
   row.appendChild(chk);
   row.appendChild(wrap);
@@ -3975,13 +3991,9 @@ function newPickerRow(m) {
 }
 
 function indexPickerData() {
-  mpMap = new Map(); mpIdx = new Map(); mpRows = new Map();
-  currentMessages.forEach((m, i) => {
-    if (!m || m.id == null) return;
-    const k = String(m.id);
-    mpMap.set(k, m);
-    mpIdx.set(k, i);
-  });
+  mpRows = new Map();
+  mpIdxMap = new Map();
+  currentMessages.forEach((m, i) => { if (m) mpIdxMap.set(m, i); });
 }
 
 function buildPickerRows(list) {
@@ -3999,14 +4011,14 @@ function buildPickerRows(list) {
         if (anchor) return;
         if (r.getBoundingClientRect().bottom > lr.top + 6) anchor = r;
       });
-      const anchorMid = anchor ? anchor.dataset.mid : null;
+      const anchorMsg = anchor ? anchor._msg : null;
       const anchorOff = anchor ? anchor.getBoundingClientRect().top - lr.top : 0;
       ob.disabled = true;
       ob.innerHTML = '<span class="older-spin"></span><span>正在加载</span>';
       try { await loadOlder(); } catch (e) {}
       indexPickerData();
       buildPickerRows(list);
-      const row = anchorMid ? mpRows.get(anchorMid) : null;
+      const row = anchorMsg ? mpRows.get(anchorMsg) : null;
       if (row) list.scrollTop += (row.getBoundingClientRect().top - list.getBoundingClientRect().top) - anchorOff;
       else list.scrollTop = 0;
       syncPickerFoot();
@@ -4014,10 +4026,10 @@ function buildPickerRows(list) {
     list.appendChild(ob);
   }
   currentMessages.forEach((m) => {
-    if (!m || m.id == null) return;
+    if (!m) return;
     const row = newPickerRow(m);
     list.appendChild(row);
-    mpRows.set(String(m.id), row);
+    mpRows.set(m, row);
   });
   if (mpObs) { mpObs.disconnect(); mpObs = null; }
   if ('IntersectionObserver' in window) {
@@ -4034,7 +4046,7 @@ function buildPickerRows(list) {
   }
 }
 
-function openMsgPicker(pivotMid, mode) {
+function openMsgPicker(pivotMsg, mode) {
   const wrap = document.getElementById('msgPicker');
   const list = document.getElementById('mpList');
   if (!wrap || !list) return;
@@ -4042,28 +4054,32 @@ function openMsgPicker(pivotMid, mode) {
   const title = wrap.querySelector('.mp-title');
   if (title) title.textContent = pickerMode === 'delete' ? '选择要删除的消息' : '选择消息';
   indexPickerData();
-  pickerSel = new Set();
-  if (pivotMid != null && mpMap.has(String(pivotMid))) pickerSel.add(String(pivotMid));
+  // 默认只勾中长按的那一条；按对象定位，那条没有 id 也照样能选中
+  let pivot = null;
+  if (pivotMsg && typeof pivotMsg === 'object' && currentMessages.includes(pivotMsg)) pivot = pivotMsg;
+  else if (pivotMsg != null && Number.isFinite(Number(pivotMsg))) {
+    pivot = currentMessages.find((m) => m && m.id != null && Number(m.id) === Number(pivotMsg)) || null;
+  }
+  mpSel = new Set();
+  if (pivot) mpSel.add(pivot);
   buildPickerRows(list);
   syncPickerFoot();
   wrap.hidden = false;
-  const pivotKey = pivotMid != null ? String(pivotMid) : '';
   const alignPivot = () => {
-    const row = pivotKey ? mpRows.get(pivotKey) : null;
+    const row = pivot ? mpRows.get(pivot) : null;
     if (!row) return;
     const lr = list.getBoundingClientRect();
     list.scrollTop += (row.getBoundingClientRect().top - lr.top) - 56;
   };
   requestAnimationFrame(() => {
     wrap.classList.add('show');
-    const row = pivotKey ? mpRows.get(pivotKey) : null;
+    const row = pivot ? mpRows.get(pivot) : null;
     if (row) materializePickerRow(row);
     else { const last = list.querySelector('.mp-row:last-of-type'); if (last) materializePickerRow(last); }
     if (row) alignPivot();
     else list.scrollTop = list.scrollHeight;
   });
-  // 懒渲染会把上面的行撑高，位置会漂：再对齐几次；用户一旦上手就停，别抢滚动
-  if (pivotKey) {
+  if (pivot) {
     mpAlignTimers.forEach(clearTimeout);
     mpAlignTimers = [];
     const stop = () => { mpAlignTimers.forEach(clearTimeout); mpAlignTimers = []; };
@@ -4112,13 +4128,16 @@ function renderShareThread(list) {
   }).join('') + '</div>';
 }
 function pickedMessages() {
-  return currentMessages.filter((m) => m && pickerSel.has(String(m.id)));
+  return currentMessages.filter((m) => m && mpSel.has(m));
 }
 function doPickerShare() {
   const picked = pickedMessages();
   if (!picked.length) return;
   // 只把 id 交给后端，正文留在 messages 表里；删了消息，链接自然缺那一条
-  shareIds = picked.map((m) => Number(m.id)).filter(Number.isFinite);
+  const ids = picked.map((m) => Number(m.id)).filter(Number.isFinite);
+  if (!ids.length) { toastMsg('选中的消息还没保存到服务器，暂时不能分享'); return; }
+  if (ids.length < picked.length) toastMsg('有 ' + (picked.length - ids.length) + ' 条还没落库，分享里会跳过');
+  shareIds = ids;
   if (shareIds.length > 300) {
     shareIds = shareIds.slice(-300);
     toastMsg('一次最多分享 300 条，已取最近的 300 条');
@@ -4129,9 +4148,9 @@ function doPickerShare() {
 function doPickerDelete() {
   const picked = pickedMessages();
   if (!picked.length) return;
-  delIds = picked.map((m) => Number(m.id)).filter(Number.isFinite);
+  delMsgs = picked;
   const title = document.getElementById('dcTitle');
-  if (title) title.textContent = '删除' + (delIds.length === 1 ? '这条消息' : '这 ' + delIds.length + ' 条消息') + '？';
+  if (title) title.textContent = '删除' + (delMsgs.length === 1 ? '这条消息' : '这 ' + delMsgs.length + ' 条消息') + '？';
   const ok = document.getElementById('dcOk');
   if (ok) { ok.disabled = false; ok.textContent = '删除'; }
   closeMsgPicker();
@@ -4172,22 +4191,28 @@ function rerenderMessagesKeepPosition() {
   updateMessagesPadding();
 }
 async function deletePickedMessages() {
-  if (!delIds.length || !currentSessionId) return;
+  if (!delMsgs.length || !currentSessionId) return;
   const ok = document.getElementById('dcOk');
   if (ok) { ok.disabled = true; ok.textContent = '删除中…'; }
+  const picked = delMsgs;
+  const ids = picked.map((m) => Number(m.id)).filter((v) => Number.isFinite(v));
   try {
-    const res = await api('/api/messages/delete', {
-      method: 'POST',
-      body: JSON.stringify({ session_id: currentSessionId, ids: delIds })
-    });
-    const j = await res.json().catch(() => ({}));
-    if (!res.ok) throw new Error(j.error || '删除失败');
-    const gone = new Set((j.deleted || delIds).map(Number));
-    currentMessages = currentMessages.filter((m) => !gone.has(Number(m.id)));
+    if (ids.length) {
+      const res = await api('/api/messages/delete', {
+        method: 'POST',
+        body: JSON.stringify({ session_id: currentSessionId, ids })
+      });
+      const j = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(j.error || '删除失败');
+    }
+    // 没落库的临时消息（id 为空）服务端根本没有，只能在本地摘掉
+    const delSet = new Set(picked);
+    currentMessages = currentMessages.filter((m) => !delSet.has(m));
     rerenderMessagesKeepPosition();
     idbPutChat(currentSessionId, currentMessages, null, { hasMore: olderHasMore, oldestId: firstMessageId(currentMessages) }).catch(() => {});
     closeDelConfirm();
-    toastMsg('已删除 ' + gone.size + ' 条消息');
+    delMsgs = [];
+    toastMsg('已删除 ' + picked.length + ' 条消息');
   } catch (e) {
     if (ok) { ok.disabled = false; ok.textContent = '删除'; }
     toastMsg(e.message || '删除失败，再试一次');
@@ -4344,11 +4369,10 @@ document.addEventListener('pointerdown', (e) => {
     const t = e.target;
     if (t.closest('[data-mp="close"]')) return closeMsgPicker();
     if (t.closest('[data-mp="all"]')) {
-      const total = document.querySelectorAll('.mp-row').length;
-      const allOn = pickerSel.size >= total && total > 0;
-      pickerSel = new Set();
+      const total = currentMessages.filter(Boolean).length;
+      const allOn = mpSel.size >= total && total > 0;
+      mpSel = new Set(allOn ? [] : currentMessages.filter(Boolean));
       document.querySelectorAll('.mp-row').forEach((row) => {
-        if (!allOn) pickerSel.add(row.dataset.mid);
         row.classList.toggle('on', !allOn);
       });
       return syncPickerFoot();
@@ -4473,10 +4497,10 @@ if (ctxMenu) ctxMenu.addEventListener('click', async (e) => {
     const pt = ctxPoint;
     selectMsgRange(msgEl, pt && pt.x, pt && pt.y);
   } else if (act === 'share') {
-    openMsgPicker(m && m.id);
+    openMsgPicker(m, 'share');
   } else if (act === 'delete') {
     closeCtxMenu();
-    openMsgPicker(m && m.id, 'delete');
+    openMsgPicker(m, 'delete');
   } else if (act === 'export') {
     closeCtxMenu();
     const d = new Date();
