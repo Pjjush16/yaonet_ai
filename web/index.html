@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover, interactive-widget=resizes-content">
 <title>YAONET</title>
 <script>(function(){try{if(/^\/s\/[a-z2-9]{6,16}\/?$/.test(location.pathname))document.documentElement.classList.add('share-mode');}catch(e){}})();</script>
-<meta name="yaonet-build" content="2026-12-07-1508">
+<meta name="yaonet-build" content="2026-12-07-1509">
 <link rel="icon" href="/favicon.ico" sizes="any">
 <link rel="apple-touch-icon" href="/apple-touch-icon.png">
 <link href="https://fonts.googleapis.com/css2?family=Manrope:wght@400;500;600;700;800&display=swap" rel="stylesheet">
@@ -779,6 +779,8 @@
 .ss-exp{margin-top:9px;font-size:.76rem;color:var(--text-3);text-align:center;padding-bottom:4px}
 
 /* ===== 分享只读页 ===== */
+html.share-mode{height:100%;overflow:hidden}
+html.share-mode body{height:100%;overflow-y:auto;overflow-x:hidden;overscroll-behavior-y:contain;-webkit-overflow-scrolling:touch}
 html.share-mode #loginScreen,html.share-mode #appScreen{display:none!important}
 html.share-mode .sidebar,html.share-mode .main-header{display:none!important}
 html.share-mode #shareView{display:block}
