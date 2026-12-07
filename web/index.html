@@ -4,7 +4,7 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover, interactive-widget=resizes-content">
 <title>YAONET</title>
-<meta name="yaonet-build" content="2026-12-07-1504">
+<meta name="yaonet-build" content="2026-12-07-1505">
 <link rel="icon" href="/favicon.ico" sizes="any">
 <link rel="apple-touch-icon" href="/apple-touch-icon.png">
 <link href="https://fonts.googleapis.com/css2?family=Manrope:wght@400;500;600;700;800&display=swap" rel="stylesheet">
@@ -3668,6 +3668,31 @@ function closeCtxMenu() {
   setTimeout(() => { if (ctxMenu && !ctxMenu.classList.contains('show')) ctxMenu.hidden = true; }, 170);
 }
 
+// 走浏览器原生 Selection：加完 .pick 等两帧让 user-select:text 生效，再选中正文，
+// 手柄和「复制/全选」菜单由系统自己弹，不做自制选择 UI。
+function selectMsgRange(msgEl) {
+  if (!msgEl) return;
+  msgEl.classList.add('pick');
+  const run = () => {
+    try {
+      const sel = window.getSelection();
+      if (!sel) return;
+      const nodes = [...msgEl.children].filter(n =>
+        n.classList.contains('bubble-wrap') ||
+        (!n.classList.contains('ai-head') && !n.classList.contains('msg-actions')
+         && !n.classList.contains('timeline-box') && !n.classList.contains('step-line')));
+      if (!nodes.length) return;
+      const first = nodes[0], last = nodes[nodes.length - 1];
+      const r = document.createRange();
+      r.setStart(first, 0);
+      r.setEnd(last, last.childNodes.length);
+      sel.removeAllRanges();
+      sel.addRange(r);
+    } catch (e) {}
+  };
+  requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(run, 40)));
+}
+
 function saveTextFile(name, text) {
   try {
     const blob = new Blob([text], { type: 'text/markdown;charset=utf-8' });
@@ -3719,6 +3744,15 @@ document.addEventListener('pointerdown', (e) => {
   if (ctxMenu.contains(e.target)) return;
   closeCtxMenu();
 }, true);
+
+// 进入原生选择模式后，点气泡以外的地方就退出（手柄仍能正常拖，pointerdown 落在 .pick 里不处理）
+document.addEventListener('pointerdown', (e) => {
+  if (e.target.closest && e.target.closest('.msg.pick')) return;
+  const picks = messagesList ? messagesList.querySelectorAll('.msg.pick') : [];
+  if (!picks.length) return;
+  picks.forEach(n => n.classList.remove('pick'));
+  try { const s = window.getSelection(); if (s && s.rangeCount) s.removeAllRanges(); } catch (err) {}
+}, true);
 if (chatScroll) chatScroll.addEventListener('scroll', () => closeCtxMenu(), { passive: true });
 document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeCtxMenu(); });
 window.addEventListener('resize', () => closeCtxMenu());
@@ -3746,7 +3780,7 @@ if (ctxMenu) ctxMenu.addEventListener('click', async (e) => {
     safeScrollToBottom();
   } else if (act === 'select') {
     closeCtxMenu();
-    if (msgEl) { msgEl.classList.add('pick'); toastMsg('可以长按选择文字了'); }
+    selectMsgRange(msgEl);
   } else if (act === 'share') {
     closeCtxMenu();
     if (navigator.share) {
