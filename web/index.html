@@ -4,7 +4,7 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover, interactive-widget=resizes-content">
 <title>YAONET</title>
-<meta name="yaonet-build" content="2026-12-07-1505">
+<meta name="yaonet-build" content="2026-12-07-1506">
 <link rel="icon" href="/favicon.ico" sizes="any">
 <link rel="apple-touch-icon" href="/apple-touch-icon.png">
 <link href="https://fonts.googleapis.com/css2?family=Manrope:wght@400;500;600;700;800&display=swap" rel="stylesheet">
@@ -3636,6 +3636,7 @@ function openCtxMenu(el, x, y) {
   const m = currentMessages[idx];
   if (!m) return;
   ctxIdx = idx;
+  ctxPoint = { x, y };
   const isUser = m.role === 'user';
   const tok = estTokens(msgPlainText(m) + (isUser ? '' : ' ' + String(m.reasoning || '')));
   const time = fmtMsgTime(m);
@@ -3668,15 +3669,50 @@ function closeCtxMenu() {
   setTimeout(() => { if (ctxMenu && !ctxMenu.classList.contains('show')) ctxMenu.hidden = true; }, 170);
 }
 
+let ctxPoint = null;
+
+// 在长按点做 caretRangeFromPoint，找到手指压住的那个文字块，
+// 只把这一块交给系统选中，而不是整条消息全选。
+function blockAtPoint(msgEl, x, y) {
+  if (!msgEl || typeof x !== 'number' || typeof y !== 'number') return null;
+  let r = null;
+  if (document.caretRangeFromPoint) r = document.caretRangeFromPoint(x, y);
+  else if (document.caretPositionFromPoint) {
+    const cp = document.caretPositionFromPoint(x, y);
+    if (cp) { r = document.createRange(); r.setStart(cp.offsetNode, cp.offset); r.collapse(true); }
+  }
+  const node = r && r.startContainer;
+  if (!node || !msgEl.contains(node.nodeType === 1 ? node : node.parentNode)) return null;
+  let el = node.nodeType === 1 ? node : node.parentElement;
+  const blocks = el.closest('p,li,pre,blockquote,h1,h2,h3,h4,h5,h6,td,th');
+  if (blocks && msgEl.contains(blocks)) return blocks;
+  // 没有语义块就往上找最近的一层块级容器
+  let cur = el;
+  while (cur && cur !== msgEl) {
+    const d = getComputedStyle(cur).display;
+    if (d === 'block' || d === 'list-item' || d === 'flex' || d === 'grid') return cur;
+    cur = cur.parentElement;
+  }
+  return null;
+}
+
 // 走浏览器原生 Selection：加完 .pick 等两帧让 user-select:text 生效，再选中正文，
 // 手柄和「复制/全选」菜单由系统自己弹，不做自制选择 UI。
-function selectMsgRange(msgEl) {
+function selectMsgRange(msgEl, x, y) {
   if (!msgEl) return;
   msgEl.classList.add('pick');
   const run = () => {
     try {
       const sel = window.getSelection();
       if (!sel) return;
+      const at = blockAtPoint(msgEl, x, y);
+      if (at) {
+        const r2 = document.createRange();
+        r2.selectNodeContents(at);
+        sel.removeAllRanges();
+        sel.addRange(r2);
+        return;
+      }
       const nodes = [...msgEl.children].filter(n =>
         n.classList.contains('bubble-wrap') ||
         (!n.classList.contains('ai-head') && !n.classList.contains('msg-actions')
@@ -3780,7 +3816,8 @@ if (ctxMenu) ctxMenu.addEventListener('click', async (e) => {
     safeScrollToBottom();
   } else if (act === 'select') {
     closeCtxMenu();
-    selectMsgRange(msgEl);
+    const pt = ctxPoint;
+    selectMsgRange(msgEl, pt && pt.x, pt && pt.y);
   } else if (act === 'share') {
     closeCtxMenu();
     if (navigator.share) {
