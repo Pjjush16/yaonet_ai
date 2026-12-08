@@ -1121,7 +1121,7 @@ export default {
     if (path === '/api/agent/desktop' && request.method === 'GET') return withAuth(request, env, handleAgentDesktop);
     if (path === '/api/agent/run' && request.method === 'GET') return withAuth(request, env, handleAgentRunInfo);
     if (path === '/api/version' && request.method === 'GET') {
-      return json({ build: '2026-12-08-2015' });
+      return json({ build: '2026-12-08-2027' });
     }
     if (path === '/api/models' && request.method === 'GET') return handleModels(request, env);
     if (path === '/api/diag/tools' && request.method === 'GET') return handleDiagTools(request, env);
@@ -2409,13 +2409,57 @@ async function handleChat(request, env, auth, ctx) {
   const agentMode = body.agent_mode === true;
 
   const raw = Array.isArray(body.messages) ? body.messages : [];
+
+  // 追问：客户端只带 quote_id，原文在这里按 id 回查（限定同会话，顺便防越权读别人的消息）。
+  // 查到就把引用块拼进这条 user 消息的正文，模型看到的是「引用 + 问题」；查不到就当没引用。
+  await ensureQuoteColumns(env);
+  const lastRawUser = [...raw].reverse().find((m) => m && m.role === 'user');
+  // 落库只存用户真正打的问题，引用正文由 quote_id + 预览表达
+  const rawLastText = extractText((lastRawUser && lastRawUser.content) || '');
+  let curQuoteId = 0;
+  let curQuotePreview = '';
+  const quoteIds = [...new Set(raw.filter((m) => m && Number(m.quote_id) > 0).map((m) => Number(m.quote_id)))];
+  if (quoteIds.length) {
+    let qrows = [];
+    try {
+      const qr = await env.DB.prepare(
+        `SELECT id, role, content FROM messages WHERE session_id = ? AND id IN (${quoteIds.map(() => '?').join(',')})`
+      ).bind(sessionId, ...quoteIds).all();
+      qrows = qr.results || [];
+    } catch (e) { qrows = []; }
+    const qmap = new Map(qrows.map((r) => [Number(r.id), r]));
+    let budget = 8000;   // 引用正文总预算，避免长会话里把上下文塞爆
+    raw.forEach((m) => {
+      if (!m || !m.quote_id) return;
+      const q = qmap.get(Number(m.quote_id));
+      // 原消息被删了：退回客户端带的 60 字预览，别让追问变成没有上下文的一句话
+      const qText = q ? extractText(q.content || '').trim() : String(m.quote_preview || '').trim();
+      if (!qText) return;
+      let capped = qText.length > 2000 ? qText.slice(0, 2000) + '…' : qText;
+      if (capped.length > budget) capped = capped.slice(0, Math.max(0, budget)) + '…';
+      budget -= capped.length;
+      if (budget <= 0 && m !== lastRawUser) return;
+      const block = '【引用·' + (q ? (q.role === 'user' ? '我之前的消息' : '你之前的回复') : '已删除的消息片段') + '】\n' +
+        capped.split('\n').map((l) => '> ' + l).join('\n') + '\n\n';
+      if (typeof m.content === 'string') m.content = block + m.content;
+      else if (Array.isArray(m.content)) {
+        const tp = m.content.find((p) => p && p.type === 'text');
+        if (tp) tp.text = block + (tp.text || '');
+      }
+      if (m === lastRawUser) {
+        curQuoteId = Number(m.quote_id);
+        curQuotePreview = qText.slice(0, 60);
+      }
+    });
+  }
+
   const normalized = normalizeMessages(raw);
   if (!normalized.length) return json({ error: 'Empty messages' }, 400, request, env);
 
   const lastUser = [...normalized].reverse().find((m) => m.role === 'user');
   if (!lastUser) return json({ error: 'No user message' }, 400, request, env);
 
-  const userText = extractText(lastUser.content);
+  const userText = rawLastText || extractText(lastUser.content);
   const userImages = extractImages(lastUser.content);
 
   // 沙箱只认用户自己填的凭据，没有就没有 Agent
@@ -2429,7 +2473,7 @@ async function handleChat(request, env, auth, ctx) {
     if (ctx && typeof ctx.waitUntil === 'function') ctx.waitUntil(leaseTask);
   }
 
-  await insertMessage(env, sessionId, 'user', userText, userImages.length > 0 ? JSON.stringify(userImages) : null);
+  await insertMessage(env, sessionId, 'user', userText, userImages.length > 0 ? JSON.stringify(userImages) : null, curQuoteId, curQuotePreview);
   const count = await env.DB.prepare('SELECT COUNT(*) as n FROM messages WHERE session_id = ?').bind(sessionId).first();
   if (count && count.n === 1 && userText.trim()) {
     await env.DB.prepare('UPDATE sessions SET title = ?, updated_at = ? WHERE id = ?').bind(userText.trim().slice(0, 30), Date.now(), sessionId).run();
@@ -3955,7 +3999,7 @@ async function fetchMessagesByIds(env, ids) {
     const chunk = uniq.slice(i, i + 80);
     try {
       const { results } = await env.DB.prepare(
-        `SELECT id, role, content, image_data, agent_mode FROM messages WHERE id IN (${chunk.map(() => '?').join(',')})`
+        `SELECT id, role, content, image_data, agent_mode, quote_preview FROM messages WHERE id IN (${chunk.map(() => '?').join(',')})`
       ).bind(...chunk).all();
       out.push(...(results || []));
     } catch (e) {}
@@ -3965,6 +4009,7 @@ async function fetchMessagesByIds(env, ids) {
 async function handleShareGet(slug, request, env) {
   if (!/^[a-z2-9]{6,16}$/.test(slug)) return json({ error: 'not_found' }, 404, request, env);
   await ensureShareTable(env);
+  await ensureQuoteColumns(env);
   let row = null;
   try {
     row = await env.DB.prepare('SELECT text, message_ids, created_at, expires_at FROM shares WHERE slug = ?').bind(slug).first();
@@ -4013,7 +4058,8 @@ async function handleShareGet(slug, request, env) {
         role: r.role === 'user' ? 'user' : 'assistant',
         text: r.content || '',
         images: kept,
-        agent: !!r.agent_mode
+        agent: !!r.agent_mode,
+        quotePreview: r.quote_preview || ''
       };
     });
     if (!msgs.some((m) => !m.deleted)) {
@@ -4655,11 +4701,12 @@ async function handleGetMessages(request, env, auth) {
   if (!(await assertSessionOwner(env, sessionId, auth.uid))) return json({ error: '无权查看这个会话' }, 403, request, env);
 
   await ensureAgentModeColumn(env);
+  await ensureQuoteColumns(env);
   // 取“最近 200 条”再按时间正序：原来的 ASC + LIMIT 200 是取最早的 200 条，
   // 长会话一旦超过 200 条，刷新后最新的消息会整段消失（看着像没落库）。
   const { results } = await env.DB.prepare(
     `SELECT * FROM (
-       SELECT id, role, content, reasoning_content, tool_calls, image_data, created_at, agent_mode
+       SELECT id, role, content, reasoning_content, tool_calls, image_data, created_at, agent_mode, quote_id, quote_preview
        FROM messages WHERE session_id = ? ORDER BY created_at DESC, id DESC LIMIT 300
      ) ORDER BY created_at ASC, id ASC`
   ).bind(sessionId).all();
@@ -4694,6 +4741,7 @@ function mapMessageRow(m) {
     id: m.id, role: m.role, content: m.content || '', reasoning: m.reasoning_content || '',
     tool_calls: parsedTools, blocks: Array.isArray(parsedBlocks) ? parsedBlocks : [],
     images: images, agent_mode: !!m.agent_mode, created_at: m.created_at || 0,
+    quote_id: m.quote_id || 0, quote_preview: m.quote_preview || '',
   };
 }
 
@@ -4728,8 +4776,9 @@ async function handleSyncMessages(request, env, auth) {
   if (!limit) limit = beforeId > 0 ? 100 : 300;
   limit = Math.max(1, Math.min(300, limit));
   await ensureAgentModeColumn(env);
+  await ensureQuoteColumns(env);
 
-  const cols = 'id, role, content, reasoning_content, tool_calls, image_data, created_at, agent_mode';
+  const cols = 'id, role, content, reasoning_content, tool_calls, image_data, created_at, agent_mode, quote_id, quote_preview';
   const total = (await env.DB.prepare('SELECT COUNT(*) AS n FROM messages WHERE session_id = ?').bind(sid).first() || {}).n || 0;
 
   // 往前翻页：游标就是当前最老那条的 id，取比它小的最近 limit 条，再按 id 正序返回
@@ -4799,6 +4848,15 @@ async function ensureAgentModeColumn(env) {
   globalThis.__agentModeCol = true;
 }
 
+// 追问：消息只存“引用哪条(id) + 前 60 字预览”，正文在发请求时按 id 回查，
+// 不把整段原文塞进 content（省库、也不会和原消息各存一份导致对不上）。
+async function ensureQuoteColumns(env) {
+  if (globalThis.__quoteCols) return;
+  try { await env.DB.prepare('ALTER TABLE messages ADD COLUMN quote_id INTEGER').run(); } catch (e) { /* duplicate column */ }
+  try { await env.DB.prepare('ALTER TABLE messages ADD COLUMN quote_preview TEXT').run(); } catch (e) { /* duplicate column */ }
+  globalThis.__quoteCols = true;
+}
+
 // 模型偶尔会把“后端怎么分段续跑”写进给用户看的正文（“请稍候，系统将自动进入下一段继续操作”）。
 // 这对用户没有任何信息量，属于内部机制泄漏；落库前按句剥掉，前端渲染还有一份同样的兜底。
 const INTERNAL_TALK_RE = /((系统|后台|平台|本段|本次运行).{0,16}(下一段|下一轮|切段|续跑|请求上限|子请求|自动进入|自动切换)|(下一段|下一轮).{0,10}(继续|接着|自动)|请稍候.{0,14}(系统|下一段))/;
@@ -4859,6 +4917,7 @@ async function insertAssistantMessage(env, sessionId, content, reasoning, toolCa
   const size = textBytes(content) + textBytes(reasoning) + textBytes(toolCallsJson);
   const now = Date.now();
   await ensureAgentModeColumn(env);
+  await ensureQuoteColumns(env);
   const rid = runId ? String(runId) : '';
   if (rid) await ensureRunIdColumns(env);
   try {
@@ -4898,12 +4957,12 @@ async function insertAssistantMessage(env, sessionId, content, reasoning, toolCa
     return 0;
   }
 }
-async function insertMessage(env, sessionId, role, content, imageDataJson) {
-  const size = textBytes(content) + (imageDataJson ? textBytes(imageDataJson) : 0);
+async function insertMessage(env, sessionId, role, content, imageDataJson, quoteId, quotePreview) {
+  const size = textBytes(content) + (imageDataJson ? textBytes(imageDataJson) : 0) + textBytes(quotePreview || '');
   const now = Date.now();
   await env.DB.batch([
-    env.DB.prepare(`INSERT INTO messages (session_id, role, content, reasoning_content, tool_calls, image_data, created_at, size_bytes) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`)
-      .bind(sessionId, role, content || '', '', '[]', imageDataJson || null, now, size),
+    env.DB.prepare(`INSERT INTO messages (session_id, role, content, reasoning_content, tool_calls, image_data, created_at, size_bytes, quote_id, quote_preview) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+      .bind(sessionId, role, content || '', '', '[]', imageDataJson || null, now, size, quoteId || null, quotePreview || null),
     env.DB.prepare(`UPDATE storage_stats SET total_bytes = total_bytes + ? WHERE id = 1`).bind(size)
   ]);
   await purgeIfNeeded(env, false, sessionId);

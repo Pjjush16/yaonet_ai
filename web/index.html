@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover, interactive-widget=resizes-content">
 <title>YAONET</title>
 <script>(function(){try{if(/^\/s\/[a-z2-9]{6,16}\/?$/.test(location.pathname))document.documentElement.classList.add('share-mode');}catch(e){}})();</script>
-<meta name="yaonet-build" content="2026-12-08-2015">
+<meta name="yaonet-build" content="2026-12-08-2027">
 <link rel="icon" href="/favicon.ico" sizes="any">
 <link rel="apple-touch-icon" href="/apple-touch-icon.png">
 <link href="https://fonts.googleapis.com/css2?family=Manrope:wght@400;500;600;700;800&display=swap" rel="stylesheet">
@@ -2859,11 +2859,16 @@ function renderUserMsg(m) {
   }
 
   let body = m.content || '';
-  const q = splitQuotedContent(body);
-  if (q && q.quoted) {
+  if (m.quote_preview) {
     const qd = document.createElement('div'); qd.className = 'ub-quote';
-    qd.textContent = q.quoted; bw.appendChild(qd);
-    body = q.rest;
+    qd.textContent = m.quote_preview; bw.appendChild(qd);
+  } else {
+    const q = splitQuotedContent(body);
+    if (q && q.quoted) {
+      const qd = document.createElement('div'); qd.className = 'ub-quote';
+      qd.textContent = q.quoted; bw.appendChild(qd);
+      body = q.rest;
+    }
   }
 
   if (body) {
@@ -4156,7 +4161,9 @@ function renderShareThread(list) {
     const imgs = Array.isArray(m.images) ? m.images : [];
     if (m.role === 'user') {
       const q = splitQuotedContent(text);
-      const inner = q ? (q.quoted ? '<div class="ub-quote">' + esc(q.quoted) + '</div>' : '') : '';
+      const qp = (typeof m.quotePreview === 'string' && m.quotePreview) ? m.quotePreview : '';
+      const inner = qp ? '<div class="ub-quote">' + esc(qp) + '</div>'
+        : (q ? (q.quoted ? '<div class="ub-quote">' + esc(q.quoted) + '</div>' : '') : '');
       const rest = q ? q.rest : text;
       return '<div class="msg msg-user"><div class="bubble-wrap">' + shareAttachHtml(imgs) + inner +
         (rest ? '<div class="bubble">' + esc(rest) + '</div>' : '') + '</div></div>';
@@ -4688,7 +4695,7 @@ function renderQuoteBar() {
 function setQuote(m, text) {
   const t = (text || '').trim();
   if (!t) return false;
-  quoteRef = { role: m && m.role === 'user' ? 'user' : 'assistant', text: t, idx: ctxIdx };
+  quoteRef = { id: Number(m && m.id) || 0, role: m && m.role === 'user' ? 'user' : 'assistant', text: t, idx: ctxIdx };
   renderQuoteBar();
   return true;
 }
@@ -4756,13 +4763,19 @@ async function sendMessage() {
   const imgs = attachments.map(a => a.dataUrl);
   if (!typed && !imgs.length) return;
 
-  // 追问：把被引用的那段原文和这次的问题一起发给模型
+  // 追问：有 id 就只带 quote_id + 60 字预览，原文由后端按 id 回查；没落库的才退回内联文本
   let content = typed;
+  let quoteId = 0, quotePreview = '';
   if (quoteRef && quoteRef.text) {
-    const raw = quoteRef.text.length > 1500 ? quoteRef.text.slice(0, 1500) + '…' : quoteRef.text;
-    const quoted = raw.split('\n').map(l => '> ' + l).join('\n');
-    const who = quoteRef.role === 'user' ? '我之前的消息' : '你的上一条回复';
-    content = '【引用·' + who + '】\n' + quoted + '\n\n' + typed;
+    if (quoteRef.id) {
+      quoteId = quoteRef.id;
+      quotePreview = quoteRef.text.slice(0, 60);
+    } else {
+      const raw = quoteRef.text.length > 1500 ? quoteRef.text.slice(0, 1500) + '…' : quoteRef.text;
+      const quoted = raw.split('\n').map(l => '> ' + l).join('\n');
+      const who = quoteRef.role === 'user' ? '我之前的消息' : '你的上一条回复';
+      content = '【引用·' + who + '】\n' + quoted + '\n\n' + typed;
+    }
     clearQuote();
   }
 
@@ -4770,6 +4783,7 @@ async function sendMessage() {
   const agentMode = $('chipAgent').classList.contains('active');
 
   const userMsg = { role: 'user', content: content, images: imgs };
+  if (quoteId) { userMsg.quote_id = quoteId; userMsg.quote_preview = quotePreview; }
   currentMessages.push(userMsg);
   inputEl.value = ''; attachments = []; renderAttachTray(); autosizeInput(true);
   renderMessages({ enterLast: true });
@@ -4925,7 +4939,12 @@ async function runStream(aiIdx, searchEnabled, agentMode) {
     const parts = [];
     if (m.content) parts.push({ type: 'text', text: m.content });
     if (m.images && m.images.length > 0) m.images.forEach(img => parts.push({ type: 'image_url', image_url: { url: img } }));
-    if (parts.length > 0) return { role: 'user', content: parts };
+    if (parts.length > 0) {
+      const o = { role: 'user', content: parts };
+      if (m.quote_id) o.quote_id = Number(m.quote_id);
+      if (m.quote_preview) o.quote_preview = String(m.quote_preview).slice(0, 60);
+      return o;
+    }
     return null;
   }).filter(Boolean);
 
