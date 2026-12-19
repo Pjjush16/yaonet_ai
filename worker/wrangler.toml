@@ -12,6 +12,10 @@ RESUME_BASE_URL = "https://ai.yaonet.de5.net"
 LOGIN_USERNAME = "yaoyao"
 AI_PROTO = "openai"
 PLATFORM_AI_PROTO = "openai"
+# 账号统一由 YN One 签发
+ONE_BASE = "https://one.yaonet.de5.net"
+ONE_CLIENT_ID = "yaonet-ai"
+ONE_REDIRECT_URI = "https://ai.yaonet.de5.net/api/auth/callback"
 
 [[d1_databases]]
 binding = "DB"

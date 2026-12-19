@@ -1100,8 +1100,15 @@ export default {
 
     if (request.method === 'OPTIONS') return new Response(null, { status: 204, headers: corsHeaders() });
 
-    if (path === '/api/login' && request.method === 'POST') return handleLogin(request, env);
-    if (path === '/api/register' && request.method === 'POST') return handleRegister(request, env);
+    if (path === '/api/auth/login' && request.method === 'GET') return handleOneLogin(request, env);
+    if (path === '/api/auth/callback' && request.method === 'GET') return handleOneCallback(request, env);
+    // 密码登录与自助注册已下线，账号统一由 YN One 管理
+    if (path === '/api/login' && request.method === 'POST') {
+      return json({ error: '密码登录已停用，请使用 YN One 登录', code: 'oauth_only' }, 410, request, env);
+    }
+    if (path === '/api/register' && request.method === 'POST') {
+      return json({ error: '注册已迁移到 YN One', code: 'oauth_only' }, 410, request, env);
+    }
     if (path === '/api/site' && request.method === 'GET') return handleSiteInfo(request, env);
     if (path === '/api/admin/users' && request.method === 'GET') return requireAdmin(request, env, handleAdminUsers);
     if (path === '/api/admin/settings' && request.method === 'GET') return requireAdmin(request, env, handleAdminSettings);
@@ -4550,6 +4557,153 @@ async function hmacSign(secret, data) {
 }
 function timingSafeEqual(a, b) { return a === b; }
 function textBytes(s) { return new TextEncoder().encode(s || '').length; }
+
+/* ==================== YN One 统一登录（OAuth 2.0 授权码 + PKCE） ==================== */
+/*
+ * 账号身份的权威来源是 one.yaonet.de5.net。
+ * 本服务只保留自己的 users 表（额度、用量、AI Key），用同一个 user id 与 One 对齐，
+ * 所以老账号迁移后额度、会话、历史消息一条都不用搬。
+ */
+const ONE_COOKIE = 'ai_oauth';
+
+function oneBase(env) {
+  return String(env.ONE_BASE || 'https://one.yaonet.de5.net').replace(/\/+$/, '');
+}
+
+function oneRedirectUri(request, env) {
+  if (env.ONE_REDIRECT_URI) return String(env.ONE_REDIRECT_URI);
+  return new URL(request.url).origin + '/api/auth/callback';
+}
+
+function parseCookies(request) {
+  const raw = request.headers.get('Cookie') || '';
+  const out = {};
+  raw.split(';').forEach((part) => {
+    const i = part.indexOf('=');
+    if (i < 0) return;
+    out[part.slice(0, i).trim()] = decodeURIComponent(part.slice(i + 1).trim());
+  });
+  return out;
+}
+
+async function sha256B64url(text) {
+  const bits = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text));
+  return b64(bits).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+
+function oauthFail(request, env, msg, code) {
+  const dest = new URL('/', new URL(request.url).origin);
+  dest.searchParams.set('oauth_error', msg);
+  if (code) dest.searchParams.set('oauth_code', code);
+  return new Response(null, {
+    status: 302,
+    headers: { Location: dest.toString(), 'Set-Cookie': `${ONE_COOKIE}=; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=0` },
+  });
+}
+
+async function handleOneLogin(request, env) {
+  const state = randHex(16);
+  const verifier = randHex(32);
+  const challenge = await sha256B64url(verifier);
+  const target = new URL(oneBase(env) + '/oauth/authorize');
+  target.searchParams.set('response_type', 'code');
+  target.searchParams.set('client_id', env.ONE_CLIENT_ID || 'yaonet-ai');
+  target.searchParams.set('redirect_uri', oneRedirectUri(request, env));
+  target.searchParams.set('scope', 'profile');
+  target.searchParams.set('state', state);
+  target.searchParams.set('code_challenge', challenge);
+  target.searchParams.set('code_challenge_method', 'S256');
+  return new Response(null, {
+    status: 302,
+    headers: {
+      Location: target.toString(),
+      // state 与 PKCE verifier 存在 HttpOnly cookie 里，回调时比对，防伪造与串码
+      'Set-Cookie': `${ONE_COOKIE}=${state}.${verifier}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=600`,
+    },
+  });
+}
+
+async function handleOneCallback(request, env) {
+  const url = new URL(request.url);
+  const err = url.searchParams.get('error');
+  if (err) return oauthFail(request, env, err === 'access_denied' ? '你拒绝了授权' : '统一登录失败', err);
+
+  const code = url.searchParams.get('code') || '';
+  const state = url.searchParams.get('state') || '';
+  const cookie = parseCookies(request)[ONE_COOKIE] || '';
+  const dot = cookie.indexOf('.');
+  const savedState = dot > 0 ? cookie.slice(0, dot) : '';
+  const verifier = dot > 0 ? cookie.slice(dot + 1) : '';
+
+  if (!code || !state || !savedState || !verifier || !timingSafeEqual(state, savedState)) {
+    return oauthFail(request, env, '登录校验未通过，请重试', 'state_mismatch');
+  }
+
+  let payload;
+  try {
+    const res = await fetch(oneBase(env) + '/oauth/token', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        grant_type: 'authorization_code',
+        code,
+        redirect_uri: oneRedirectUri(request, env),
+        client_id: env.ONE_CLIENT_ID || 'yaonet-ai',
+        client_secret: env.ONE_CLIENT_SECRET || '',
+        code_verifier: verifier,
+      }),
+    });
+    payload = await res.json().catch(() => null);
+    if (!res.ok || !payload || !payload.user) {
+      const why = (payload && (payload.error_description || payload.error)) || ('HTTP ' + res.status);
+      return oauthFail(request, env, '统一登录被拒绝：' + why, 'token_exchange');
+    }
+  } catch (e) {
+    return oauthFail(request, env, '暂时连不上统一登录服务', 'network');
+  }
+
+  const uid = String(payload.user.sub || '');
+  const uname = String(payload.user.username || '');
+  if (!uid || !uname) return oauthFail(request, env, '统一登录返回的账号信息不完整', 'bad_payload');
+
+  await ensureUserSchema(env);
+
+  let u = await env.DB.prepare('SELECT * FROM users WHERE id = ?').bind(uid).first();
+  if (!u) {
+    // 第一次用 One 登录：本地建档，额度按默认值，管理员可在后台再调
+    const now = Date.now();
+    try {
+      await env.DB.prepare(
+        `INSERT INTO users (id, username, pass_hash, role, status, created_at, month_key, month_tokens, month_requests)
+         VALUES (?, ?, 'oauth:one', 'user', 'active', ?, '', 0, 0)`
+      ).bind(uid, uname, now).run();
+    } catch (e) {
+      // 用户名被本地旧账号占了（id 不同）：加后缀避免撞唯一键
+      const alt = (uname + '_' + uid.slice(-4)).slice(0, 32);
+      await env.DB.prepare(
+        `INSERT INTO users (id, username, pass_hash, role, status, created_at, month_key, month_tokens, month_requests)
+         VALUES (?, ?, 'oauth:one', 'user', 'active', ?, '', 0, 0)`
+      ).bind(uid, alt, now).run();
+    }
+    u = await env.DB.prepare('SELECT * FROM users WHERE id = ?').bind(uid).first();
+  } else if (u.username !== uname) {
+    // One 侧改名后同步过来；撞键就保持旧名，不影响登录
+    try { await env.DB.prepare('UPDATE users SET username = ? WHERE id = ?').bind(uname, uid).run(); } catch (e) {}
+  }
+
+  if (!u) return oauthFail(request, env, '本地账号建立失败', 'provision');
+  if (u.status !== 'active') return oauthFail(request, env, '账号已被停用，请联系管理员', 'disabled');
+
+  await env.DB.prepare('UPDATE users SET last_login = ? WHERE id = ?').bind(Date.now(), uid).run();
+  const token = await signToken({ uid: u.id, username: u.username, role: u.role }, env);
+
+  const dest = new URL('/', url.origin);
+  dest.searchParams.set('oauth_token', token);
+  return new Response(null, {
+    status: 302,
+    headers: { Location: dest.toString(), 'Set-Cookie': `${ONE_COOKIE}=; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=0` },
+  });
+}
 
 async function handleLogin(request, env) {
   let body;

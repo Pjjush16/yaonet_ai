@@ -715,6 +715,12 @@
   /* 登录页 */
   #loginScreen{position:fixed;left:0;right:0;top:0;height:var(--app-h,100vh);display:flex;align-items:center;justify-content:center;z-index:100;background:var(--bg)}
   .auth-card{width:300px;padding:30px;border-radius:16px;background:var(--surface);border:1px solid var(--border);animation:authIn .64s var(--spring) both}
+  .one-lead{text-align:center;color:var(--text-2);font-size:12.5px;line-height:1.6;margin:8px 0 20px}
+  .one-btn{display:flex;align-items:center;justify-content:center;gap:9px;text-decoration:none;text-align:center}
+  .one-btn:hover{filter:brightness(1.06)}
+  .one-foot{text-align:center;font-size:12px;color:var(--text-3);margin-top:14px;line-height:1.7}
+  .one-foot a{color:var(--accent);text-decoration:none}
+  .one-foot a:hover{text-decoration:underline}
   @keyframes authIn{from{opacity:0;transform:translateY(26px) scale(.955)}to{opacity:1;transform:none}}
   .auth-logo{text-align:center;margin-bottom:20px;font-weight:800;letter-spacing:-.01em;animation:authItem .52s var(--ease-ios) .06s both}
   .auth-logo span{color:var(--accent)}
@@ -1118,23 +1124,13 @@ html.share-mode #shareView{display:block}
 <div id="loginScreen">
   <div class="auth-card">
     <h2 class="auth-logo">YAO<span>NET</span></h2>
-    <div id="loginForm" class="auth-form">
-      <input id="loginUser" class="auth-input" placeholder="用户名" autocomplete="username">
-      <input id="loginPass" class="auth-input auth-input-last" type="password" placeholder="密码" autocomplete="current-password">
-      <button id="loginBtn" class="auth-btn">登录</button>
-      <div id="loginErr" class="auth-err" hidden></div>
-      <div id="loginNote" class="auth-note" hidden></div>
-    </div>
-    <div id="registerForm" class="auth-form" hidden>
-      <input id="regUser" class="auth-input" placeholder="用户名（3-20 位）" autocomplete="username">
-      <input id="regPass" class="auth-input" type="password" placeholder="密码（至少 8 位）" autocomplete="new-password">
-      <input id="regPass2" class="auth-input" type="password" placeholder="再输一次密码" autocomplete="new-password">
-      <input id="regInvite" class="auth-input" placeholder="邀请码" autocomplete="off" hidden>
-      <button id="regBtn" class="auth-btn">注册</button>
-      <div id="regErr" class="auth-err" hidden></div>
-      <div id="regNote" class="auth-note" hidden></div>
-    </div>
-    <button id="authSwitch" class="auth-switch">注册新账号</button>
+    <p class="one-lead">使用 YN One 统一账号登录</p>
+    <a id="oneLoginBtn" class="auth-btn one-btn" href="/api/auth/login">
+      <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l7 3v5.5c0 4.3-2.9 7.3-7 9.5-4.1-2.2-7-5.2-7-9.5V6l7-3z"/><path d="M9.2 12.1l2 2 3.6-4"/></svg>
+      用 YN One 登录
+    </a>
+    <div id="loginErr" class="auth-err" hidden></div>
+    <div class="one-foot">还没有账号？<a href="https://one.yaonet.de5.net" target="_blank" rel="noopener">在 YN One 创建</a></div>
     <a class="deploy-link" href="https://github.com/Pjjush16/yaonet_ai" target="_blank" rel="noopener noreferrer"
        title="在 GitHub 查看源码，自己部署一份" style="margin:18px auto 0;display:flex;width:fit-content">
       <svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true" style="width:14px;height:14px"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8z"/></svg>
@@ -2018,83 +2014,32 @@ async function api(path, opts={}) {
   return res;
 }
 
-/* ---- 登录 / 注册 ---- */
-let siteMode = 'approval';
-async function loadSiteMode() {
-  try {
-    const r = await fetch('/api/site', { cache: 'no-store' });
-    const j = await r.json();
-    if (j && j.reg_mode) siteMode = j.reg_mode;
-  } catch (e) {}
-  // closed 模式必须带邀请码，输入框才出现
-  $('regInvite').hidden = siteMode !== 'closed';
+/* ---- 登录：统一走 YN One ---- */
+function showLoginError(msg) {
+  const box = $('loginErr');
+  if (!box) return;
+  box.textContent = msg;
+  box.hidden = false;
 }
-loadSiteMode();
 
-function showAuth(which) {
-  const reg = which === 'register';
-  $('loginForm').hidden = reg;
-  $('registerForm').hidden = !reg;
-  $('authSwitch').textContent = reg ? '已有账号，去登录' : '注册新账号';
-  ['loginErr', 'regErr', 'loginNote', 'regNote'].forEach((id) => { $(id).hidden = true; $(id).textContent = ''; });
-}
-$('authSwitch').onclick = () => showAuth($('loginForm').hidden ? 'login' : 'register');
-
-$('loginBtn').onclick = async () => {
-  const u = $('loginUser').value.trim(), p = $('loginPass').value;
-  if (!u || !p) return;
-  $('loginBtn').textContent = '...';
-  $('loginErr').hidden = true; $('loginNote').hidden = true;
-  try {
-    const res = await fetch('/api/login', { method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({username:u,password:p}) });
-    const j = await res.json();
-    if (!res.ok) {
-      if (j && j.code === 'pending') {
-        $('loginNote').textContent = '账号还在等管理员审核，通过后就能登录';
-        $('loginNote').hidden = false;
-        return;
-      }
-      throw new Error(j.error || '登录失败');
-    }
-    token = j.token; username = j.username;
-    if (username) localStorage.setItem('yaonet_username', username);
-    localStorage.setItem('yaonet_token', token);
-    restoreChipPrefs();
-    initApp();
-  } catch(e) { $('loginErr').textContent = e.message; $('loginErr').hidden = false; }
-  finally { $('loginBtn').textContent = '登录'; }
-};
-
-$('regBtn').onclick = async () => {
-  const u = $('regUser').value.trim(), p = $('regPass').value, p2 = $('regPass2').value;
-  const invite = $('regInvite').value.trim().toUpperCase();
-  const err = $('regErr'), note = $('regNote');
-  err.hidden = true; note.hidden = true;
-  if (!u || !p) { err.textContent = '用户名和密码都要填'; err.hidden = false; return; }
-  if (p !== p2) { err.textContent = '两次输入的密码不一致'; err.hidden = false; return; }
-  $('regBtn').textContent = '提交中…';
-  try {
-    const res = await fetch('/api/register', { method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({ username: u, password: p, invite }) });
-    const j = await res.json();
-    if (!res.ok) throw new Error(j.error || '注册失败');
-    if (j.status === 'active') {
-      // 开放注册：直接拿账号登录
-      $('loginUser').value = u; $('loginPass').value = p;
-      $('regBtn').textContent = '注册';
-      $('loginBtn').click();
-      return;
-    }
-    note.textContent = '已提交，等管理员审核通过后就能登录';
-    note.hidden = false;
-    $('regBtn').disabled = true;
-  } catch(e) { err.textContent = e.message; err.hidden = false; }
-  finally { $('regBtn').textContent = '注册'; }
-};
+// 回调会把令牌或错误挂在查询串上，取走之后把地址栏清理干净
+(function handleOAuthReturn() {
+  const p = new URLSearchParams(location.search);
+  const t = p.get('oauth_token');
+  const err = p.get('oauth_error');
+  if (!t && !err) return;
+  p.delete('oauth_token'); p.delete('oauth_error'); p.delete('oauth_code');
+  const rest = p.toString();
+  history.replaceState(null, '', location.pathname + (rest ? '?' + rest : '') + location.hash);
+  if (t) { token = t; localStorage.setItem('yaonet_token', t); }
+  if (err) setTimeout(function () { showLoginError(err); }, 40);
+})();
 function logout() {
   token = ''; username = '';
   localStorage.removeItem('yaonet_token');
   localStorage.removeItem('yaonet_username');
   appScreen.hidden = true; loginScreen.hidden = false;
+  const le = $('loginErr'); if (le) { le.hidden = true; le.textContent = ''; }
   restoreChipPrefs();  // 回到未登录的默认状态，不把上个账号的开关留给下一个人
 }
 $('logoutBtn').onclick = logout;
