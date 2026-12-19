@@ -2059,6 +2059,7 @@ $('loginBtn').onclick = async () => {
     token = j.token; username = j.username;
     if (username) localStorage.setItem('yaonet_username', username);
     localStorage.setItem('yaonet_token', token);
+    restoreChipPrefs();
     initApp();
   } catch(e) { $('loginErr').textContent = e.message; $('loginErr').hidden = false; }
   finally { $('loginBtn').textContent = '登录'; }
@@ -2089,7 +2090,13 @@ $('regBtn').onclick = async () => {
   } catch(e) { err.textContent = e.message; err.hidden = false; }
   finally { $('regBtn').textContent = '注册'; }
 };
-function logout() { token = ''; localStorage.removeItem('yaonet_token'); appScreen.hidden = true; loginScreen.hidden = false; }
+function logout() {
+  token = ''; username = '';
+  localStorage.removeItem('yaonet_token');
+  localStorage.removeItem('yaonet_username');
+  appScreen.hidden = true; loginScreen.hidden = false;
+  restoreChipPrefs();  // 回到未登录的默认状态，不把上个账号的开关留给下一个人
+}
 $('logoutBtn').onclick = logout;
 
 /* ==================== 账户 / 管理面板 ==================== */
@@ -2535,9 +2542,11 @@ async function restoreUsername() {
     if (res.ok) {
       const j = await res.json();
       if (j && j.username) {
+        const switched = j.username !== username;
         username = j.username;
         localStorage.setItem('yaonet_username', username);
         $('sidebarUsername').textContent = username;
+        if (switched) restoreChipPrefs();
       }
     }
   } catch (e) {}
@@ -4790,20 +4799,25 @@ composer.onsubmit = e => {
 };
 stopBtn.onclick = () => cancelCurrentRun();
 
-// 记住上一次的搜索 / Agent 开关状态，刷新、重开页面都沿用
+// 记住上一次的搜索 / Agent 开关状态，按用户隔离（同一浏览器换号互不影响）
 const CHIP_PREF = { search: 'yaonet_pref_search', agent: 'yaonet_pref_agent' };
+function chipPrefScope() {
+  try { return username || localStorage.getItem('yaonet_username') || 'anon'; } catch (e) { return 'anon'; }
+}
+function chipPrefKey(kind) { return CHIP_PREF[kind] + '::' + chipPrefScope(); }
 function saveChipPrefs() {
   try {
-    localStorage.setItem(CHIP_PREF.search, $('chipSmartSearch').classList.contains('active') ? '1' : '0');
-    localStorage.setItem(CHIP_PREF.agent, $('chipAgent').classList.contains('active') ? '1' : '0');
+    localStorage.setItem(chipPrefKey('search'), $('chipSmartSearch').classList.contains('active') ? '1' : '0');
+    localStorage.setItem(chipPrefKey('agent'), $('chipAgent').classList.contains('active') ? '1' : '0');
   } catch (e) {}
 }
 function restoreChipPrefs() {
   try {
-    const s = localStorage.getItem(CHIP_PREF.search);
-    const a = localStorage.getItem(CHIP_PREF.agent);
-    if (s !== null) $('chipSmartSearch').classList.toggle('active', s === '1');
-    if (a !== null) $('chipAgent').classList.toggle('active', a === '1');
+    const s = localStorage.getItem(chipPrefKey('search'));
+    const a = localStorage.getItem(chipPrefKey('agent'));
+    // 这个账号没有记录时回到默认：搜索开、Agent 关
+    $('chipSmartSearch').classList.toggle('active', s === null ? true : s === '1');
+    $('chipAgent').classList.toggle('active', a === null ? false : a === '1');
   } catch (e) {}
 }
 $('chipSmartSearch').onclick = function() { this.classList.toggle('active'); saveChipPrefs(); };
