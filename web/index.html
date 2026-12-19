@@ -4790,8 +4790,25 @@ composer.onsubmit = e => {
 };
 stopBtn.onclick = () => cancelCurrentRun();
 
-$('chipSmartSearch').onclick = function() { this.classList.toggle('active'); };
-$('chipAgent').onclick = function() { this.classList.toggle('active'); };
+// 记住上一次的搜索 / Agent 开关状态，刷新、重开页面都沿用
+const CHIP_PREF = { search: 'yaonet_pref_search', agent: 'yaonet_pref_agent' };
+function saveChipPrefs() {
+  try {
+    localStorage.setItem(CHIP_PREF.search, $('chipSmartSearch').classList.contains('active') ? '1' : '0');
+    localStorage.setItem(CHIP_PREF.agent, $('chipAgent').classList.contains('active') ? '1' : '0');
+  } catch (e) {}
+}
+function restoreChipPrefs() {
+  try {
+    const s = localStorage.getItem(CHIP_PREF.search);
+    const a = localStorage.getItem(CHIP_PREF.agent);
+    if (s !== null) $('chipSmartSearch').classList.toggle('active', s === '1');
+    if (a !== null) $('chipAgent').classList.toggle('active', a === '1');
+  } catch (e) {}
+}
+$('chipSmartSearch').onclick = function() { this.classList.toggle('active'); saveChipPrefs(); };
+$('chipAgent').onclick = function() { this.classList.toggle('active'); saveChipPrefs(); };
+restoreChipPrefs();
 
 async function sendMessage() {
   if (!currentSessionId || streaming) return;
