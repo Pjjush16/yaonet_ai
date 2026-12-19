@@ -516,8 +516,26 @@ const AGENT_TOOLS = [
       },
     },
   },
-  ...SEARCH_TOOLS
 ];
+
+/* 工具清单唯一来源：所有地方（请求体 / 提示词目录）都必须走这里，
+   避免出现「提示词里列了但请求里没发」或「同名工具重复发给上游」两类问题。
+   AMD 这类严格网关对同名函数直接整包拒绝：Tool names must be unique. */
+function resolveActiveTools(agentMode, searchEnabled) {
+  const list = [];
+  if (agentMode) for (const t of AGENT_TOOLS) list.push(t);
+  if (searchEnabled) for (const t of SEARCH_TOOLS) list.push(t);
+  const seen = new Set();
+  const out = [];
+  for (const t of list) {
+    const nm = (t && t.function && t.function.name) || '';
+    if (!nm) continue;
+    if (seen.has(nm)) { console.warn('[tools] 剔除重复工具:', nm); continue; }
+    seen.add(nm);
+    out.push(t);
+  }
+  return out;
+}
 
 /* Agent 模式固定低温：这个模型在默认温度下偶尔会用聊天文本代替 tool_call；
    实测 0.2 在同类桌面请求上能稳定返回结构化 tool_calls。 */
@@ -599,7 +617,7 @@ export class AgentWorkflow extends WorkflowEntrypoint {
     // 老 run 的 state 可能已经把 uid 丢了，用 agent_runs.user_id 补回来
     if (!st.uid && loaded.userId) st.uid = loaded.userId;
     const sessionId = st.sessionId || '';
-    const model = st.model || env.AI_MODEL;
+    let model = st.model || ''; // 先留空，等 genv 解析完用户配置再定，避免用平台模型名去请求用户的上游
     const searchEnabled = st.searchEnabled !== false;
     const agentMode = st.agentMode !== false;
     let convo = Array.isArray(st.messages) ? st.messages : [];
@@ -610,10 +628,12 @@ export class AgentWorkflow extends WorkflowEntrypoint {
     let box = null;
     if (st.uid) {
       try {
-        const me = await env.DB.prepare('SELECT ai_key, ai_base, ai_model, ib_key, ib_machine FROM users WHERE id = ?').bind(st.uid).first();
+        const me = await env.DB.prepare('SELECT ai_key, ai_base, ai_model, ai_proto, ib_key, ib_machine FROM users WHERE id = ?').bind(st.uid).first();
+        console.log('[wf-key] hasMe=' + !!me + ' hasBlob=' + !!(me && me.ai_key) + ' hasAuthSecret=' + !!env.AUTH_SECRET + ' base=' + String((me && me.ai_base) || ''));
         if (me && me.ai_key) {
           const k = await decryptSecret(env, me.ai_key);
-          if (k) genv = { ...env, AI_API_KEY: k, AI_BASE_URL: me.ai_base || env.AI_BASE_URL, AI_MODEL: me.ai_model || env.AI_MODEL };
+          console.log('[wf-key] decrypted_len=' + (k ? k.length : 0));
+          if (k) genv = { ...env, AI_API_KEY: k, AI_BASE_URL: me.ai_base || env.AI_BASE_URL, AI_MODEL: me.ai_model || env.AI_MODEL, AI_PROTO: (String(me.ai_proto || '').trim() ? normalizeProto(me.ai_proto) : await platformProto(env)) };
         }
         if (me && me.ib_key) {
           const bk = await decryptSecret(env, me.ib_key);
@@ -621,7 +641,9 @@ export class AgentWorkflow extends WorkflowEntrypoint {
         }
       } catch (e) {}
     }
+    if (!model) model = String(genv.AI_MODEL || env.AI_MODEL || '');
 
+    let round = 0;
     let acc = String(st.acc || '');
     let rAcc = String(st.rAcc || '');
     let tCalls = Array.isArray(st.tCalls) ? st.tCalls : [];
@@ -654,9 +676,8 @@ export class AgentWorkflow extends WorkflowEntrypoint {
     // 每进入一次 invocation 记一笔：用于确认“真的换了一次 invocation 续跑”，而不是同一段里硬撑
     await emit({ invocation: true, at: Date.now() });
 
-    const activeTools = agentMode
-      ? (searchEnabled ? [...AGENT_TOOLS, ...SEARCH_TOOLS] : AGENT_TOOLS)
-      : (searchEnabled ? SEARCH_TOOLS : null);
+    const activeTools = resolveActiveTools(agentMode, searchEnabled);
+    if (activeTools.length === 0) console.warn('[tools] 本轮无可用工具');
     const maxRounds = 300;
     const signal = new AbortController().signal;
 
@@ -679,7 +700,8 @@ export class AgentWorkflow extends WorkflowEntrypoint {
     };
 
     try {
-      for (let round = 0; round < maxRounds; round++) {
+      // round 必须声明在循环外：catch 收尾时也要用它，否则错误处理自己就抛 ReferenceError
+      for (round = 0; round < maxRounds; round++) {
         if (!(await beat())) throw new Error('run_taken_over');
         if (await checkCanceled()) {
           await emit({ error: '请求已取消' });
@@ -703,7 +725,11 @@ export class AgentWorkflow extends WorkflowEntrypoint {
           // 连一轮 LLM 都放不下了：直接收尾，别再烧预算
           await emit({ delta: '\n\n_（先停在这里，机器上的状态已保留；回复「继续」可以从当前进度接着做。）_' });
           if (acc.trim() || rAcc.trim() || tCalls.length) {
-            await insertAssistantMessage(env, sessionId, acc || '', rAcc || '', JSON.stringify({ v: 2, tools: tCalls, timeline }), agentMode, runId);
+            try {
+              await insertAssistantMessage(env, sessionId, acc || '', rAcc || '', JSON.stringify({ v: 2, tools: tCalls, timeline }), agentMode, runId);
+            } catch (e) {
+              console.log('[insert] subreq failed err=' + String((e && e.name) || 'Error'));
+            }
           }
           await emit({ done: true });
           await finishRun(env, runId, 'done');
@@ -748,7 +774,7 @@ export class AgentWorkflow extends WorkflowEntrypoint {
           };
           const timer = canStream ? setInterval(flush, 600) : null;
 
-          const call = async (msgs) => streamCompletion(withAgentRuntimeGuard(msgs), genv, {
+          const call = async (msgs) => callModel(withAgentRuntimeGuard(msgs), genv, {
             tools: activeTools,
             onDelta: (d) => { text += d; push('text', d); },
             onReasoning: (r) => { reason += r; push('reason', r); },
@@ -823,7 +849,12 @@ export class AgentWorkflow extends WorkflowEntrypoint {
             continue;
           }
           if (acc.trim() || rAcc.trim() || tCalls.length) {
-            await insertAssistantMessage(env, sessionId, acc || '', rAcc || '', JSON.stringify({ v: 2, tools: tCalls, timeline }), agentMode, runId);
+            // 落库失败不能切断收尾：消息写不进去也要把 run 标成 done，否则前端会永远转圈
+            try {
+              await insertAssistantMessage(env, sessionId, acc || '', rAcc || '', JSON.stringify({ v: 2, tools: tCalls, timeline }), agentMode, runId);
+            } catch (e) {
+              console.log('[insert] final failed err=' + String((e && e.name) || 'Error'));
+            }
           }
           finishLog({ stage: 'done', src: 'agent', run: logTag(runId), sid: logTag(sessionId), round,
             finish: String((turn && turn.finishReason) || ''), tools: tCalls.length,
@@ -961,7 +992,7 @@ export class AgentWorkflow extends WorkflowEntrypoint {
                 ...convo,
                 { role: 'system', content: '工具预算已用尽，禁止再调用任何工具。直接输出汇报：已完成什么（附路径/命令/界面证据）、卡在哪一步、用户下一步该怎么做。' },
               ]);
-              const r = await streamCompletion(msgs, env, { tools: null, signal, model, temperature: AGENT_TEMPERATURE });
+              const r = await callModel(msgs, genv, { tools: null, signal, model, temperature: AGENT_TEMPERATURE });
               return { text: r.content || '' };
             });
             if (finalTurn.text) {
@@ -972,7 +1003,11 @@ export class AgentWorkflow extends WorkflowEntrypoint {
             await emit({ delta: '\n\n_（先停在这里，云端机器上的状态已保留，回复「继续」可以从当前进度接着做。）_' });
           }
           if (acc.trim() || rAcc.trim() || tCalls.length) {
-            await insertAssistantMessage(env, sessionId, acc || '', rAcc || '', JSON.stringify({ v: 2, tools: tCalls, timeline }), agentMode, runId);
+            try {
+              await insertAssistantMessage(env, sessionId, acc || '', rAcc || '', JSON.stringify({ v: 2, tools: tCalls, timeline }), agentMode, runId);
+            } catch (e) {
+              console.log('[insert] budget failed err=' + String((e && e.name) || 'Error'));
+            }
           }
           finishLog({ stage: 'budget', src: 'agent', run: logTag(runId), sid: logTag(sessionId), round,
             fetch: __fetchCount, tools: tCalls.length, acc: String(acc || '').length, think: String(rAcc || '').length });
@@ -1011,6 +1046,14 @@ export class AgentWorkflow extends WorkflowEntrypoint {
         err: String((e && e.name) || 'Error'), ok: false });
       await emit({ error: msg });
       await emit({ done: true });
+      // 失败也要在聊天历史里留一条，刷新后仍能看到发生了什么，而不是只剩一条用户消息
+      if (sessionId) {
+        try {
+          await insertAssistantMessage(env, sessionId, '（AI 没有返回内容：' + String(msg).slice(0, 180) + '）', '', '[]', agentMode, runId);
+        } catch (e) {
+          console.log('[insert] error-note failed err=' + String((e && e.name) || 'Error'));
+        }
+      }
       await finishRun(env, runId, 'error');
       return { ok: false, error: msg };
     }
@@ -1147,6 +1190,17 @@ export default {
     // 流式 TTS 走内部独立校验，强制 scope='tts'，避免主站 JWT 直接用于 URL
     if (path === '/api/tts' && request.method === 'GET') return handleTTSStream(request, env);
     if (path === '/api/chat' && request.method === 'POST') return withAuth(request, env, (req, e, auth) => handleChat(req, e, auth, ctx));
+
+    // ==== 临时调试接口：仅本次排查期存在，口令由 secret DBG_TOKEN 提供，排查完即删除 ====
+    if (path === '/api/_dbg') {
+      const expect = String(env.DBG_TOKEN || '');
+      if (!expect) return json({ error: 'dbg disabled' }, 404, request, env);
+      const got = String(request.headers.get('x-dbg-token') || '');
+      let ok = got.length === expect.length;
+      for (let i = 0; i < expect.length; i++) if (got.charCodeAt(i) !== expect.charCodeAt(i)) ok = false;
+      if (!ok) return json({ error: 'forbidden' }, 403, request, env);
+      return handleDbg(request, env);
+    }
 
     return new Response('Not Found', { status: 404, headers: corsHeaders() });
   },
@@ -1770,6 +1824,7 @@ async function ensureUserSchema(env) {
     ai_key TEXT,
     ai_base TEXT,
     ai_model TEXT,
+    ai_proto TEXT,
     ib_key TEXT,
     ib_machine TEXT
   )`).run();
@@ -1795,7 +1850,7 @@ async function ensureUserSchema(env) {
   for (const t of ['sessions', 'agent_runs', 'messages']) {
     try { await env.DB.prepare(`ALTER TABLE ${t} ADD COLUMN user_id TEXT`).run(); } catch (e) {}
   }
-  for (const col of ['quota_requests INTEGER NOT NULL DEFAULT 0', 'ai_key TEXT', 'ai_base TEXT', 'ai_model TEXT', 'ib_key TEXT', 'ib_machine TEXT']) {
+  for (const col of ['quota_requests INTEGER NOT NULL DEFAULT 0', 'ai_key TEXT', 'ai_base TEXT', 'ai_model TEXT', 'ai_proto TEXT', 'ib_key TEXT', 'ib_machine TEXT']) {
     try { await env.DB.prepare(`ALTER TABLE users ADD COLUMN ${col}`).run(); } catch (e) {}
   }
   await env.DB.prepare(`CREATE TABLE IF NOT EXISTS app_settings (
@@ -1856,6 +1911,15 @@ async function decryptSecret(env, blob) {
   } catch (e) { return ''; }
 }
 function tailOf(s) { const v = String(s || ''); return v ? '…' + v.slice(-4) : ''; }
+
+/* ---- 平台自带模型的协议（后台可改，环境变量兜底） ----
+   管理的是“系统自己的 key 走哪种协议”，与每个用户 BYOK 自选的协议相互独立。 */
+const PROTO_KEYS = ['platform_ai_proto'];
+async function platformProto(env) {
+  const saved = await getSetting(env, 'platform_ai_proto', '');
+  if (saved) return normalizeProto(saved);
+  return normalizeProto(env.PLATFORM_AI_PROTO || env.AI_PROTO);
+}
 
 /* ---- 站点级设置（注册策略等），存 app_settings ---- */
 const REG_MODES = ['closed', 'approval', 'open'];
@@ -2153,7 +2217,8 @@ async function touchRun(env, runId, owner) {
 
 async function finishRun(env, runId, status) {
   try {
-    await env.DB.prepare('UPDATE agent_runs SET status = ?, updated_at = ? WHERE id = ?')
+    // 只在等待/运行态收尾，避免把 Workflow 已写好的终态覆盖回中间态
+    await env.DB.prepare("UPDATE agent_runs SET status = ?, updated_at = ? WHERE id = ? AND status IN ('waiting','running')")
       .bind(status, Date.now(), runId).run();
   } catch (e) {}
 }
@@ -2355,7 +2420,11 @@ async function handleAgentResume(request, env, ctx) {
       { uid: String(state.uid || '') }
     );
     if (acc.trim() || rAcc.trim() || tCalls.length) {
-      await insertAssistantMessage(env, sessionId, acc || '', rAcc || '', JSON.stringify({ v: 2, tools: tCalls, timeline }), agentMode, runId);
+      try {
+        await insertAssistantMessage(env, sessionId, acc || '', rAcc || '', JSON.stringify({ v: 2, tools: tCalls, timeline }), agentMode, runId);
+      } catch (e) {
+        console.log('[insert] durable failed err=' + String((e && e.name) || 'Error'));
+      }
     }
     finishLog({ stage: 'done', src: 'workflow', run: logTag(runId), sid: logTag(sessionId),
       tools: tCalls.length, acc: String(acc || '').length, think: String(rAcc || '').length });
@@ -2393,9 +2462,10 @@ async function handleChat(request, env, auth, ctx) {
   const me = quota.user;
   const ownAiKey = quota.byok ? String(me.ai_key ? await decryptSecret(env, me.ai_key) : '') : '';
   // 自带 key 就整套换成他的上游（base/model 可单独覆盖），额度归他自己
+  const envProto = await platformProto(env);
   const genv = ownAiKey
-    ? { ...env, AI_API_KEY: ownAiKey, AI_BASE_URL: me.ai_base || env.AI_BASE_URL, AI_MODEL: me.ai_model || env.AI_MODEL }
-    : env;
+    ? { ...env, AI_API_KEY: ownAiKey, AI_BASE_URL: me.ai_base || env.AI_BASE_URL, AI_MODEL: me.ai_model || env.AI_MODEL, AI_PROTO: (String(me.ai_proto || '').trim() ? normalizeProto(me.ai_proto) : envProto) }
+    : { ...env, AI_PROTO: envProto };
   // 自带 InstaBox 的用户走自己的机器，不共享平台那台
   const ownBox = me.ib_key ? { key: await decryptSecret(env, me.ib_key), machine: me.ib_machine || '' } : null;
 
@@ -2473,7 +2543,11 @@ async function handleChat(request, env, auth, ctx) {
     if (ctx && typeof ctx.waitUntil === 'function') ctx.waitUntil(leaseTask);
   }
 
-  await insertMessage(env, sessionId, 'user', userText, userImages.length > 0 ? JSON.stringify(userImages) : null, curQuoteId, curQuotePreview);
+  // 空消息也要在历史里留一句人话，别让聊天记录出现没有内容的空气泡
+  const userTextForStore = String(userText || '').trim()
+    ? userText
+    : (userImages.length > 0 ? '（我发送了图片，没有附带文字）' : '（用户没有发送任何消息）');
+  await insertMessage(env, sessionId, 'user', userTextForStore, userImages.length > 0 ? JSON.stringify(userImages) : null, curQuoteId, curQuotePreview);
   const count = await env.DB.prepare('SELECT COUNT(*) as n FROM messages WHERE session_id = ?').bind(sessionId).first();
   if (count && count.n === 1 && userText.trim()) {
     await env.DB.prepare('UPDATE sessions SET title = ?, updated_at = ? WHERE id = ?').bind(userText.trim().slice(0, 30), Date.now(), sessionId).run();
@@ -2486,7 +2560,7 @@ async function handleChat(request, env, auth, ctx) {
   // HTTP 请求存活的 30 秒窗口。
   if (agentMode && env.AGENT_WORKFLOW) {
     const cleanHistory = normalized.filter(m => m.role !== 'system');
-    let sysMsg = AGENT_SYSTEM_PROMPT + '\n\n' + buildToolCatalog(searchEnabled ? [...AGENT_TOOLS, ...SEARCH_TOOLS] : AGENT_TOOLS);
+    let sysMsg = AGENT_SYSTEM_PROMPT + '\n\n' + buildToolCatalog(resolveActiveTools(true, searchEnabled));
     const wfMessages = [{ role: 'system', content: sysMsg }, ...trimHistoryImages(cleanHistory)];
     const runId = crypto.randomUUID();
     // 只带 uid，不带密钥：run state 会落到 D1，密钥必须留在 users 表里加密存
@@ -2581,9 +2655,7 @@ async function handleChat(request, env, auth, ctx) {
     if (agentMode) {
       sysMsg = AGENT_SYSTEM_PROMPT;
     }
-    const chatTools = agentMode
-      ? (searchEnabled ? [...AGENT_TOOLS, ...SEARCH_TOOLS] : AGENT_TOOLS)
-      : (searchEnabled ? SEARCH_TOOLS : []);
+    const chatTools = resolveActiveTools(agentMode, searchEnabled);
     sysMsg += '\n\n' + buildToolCatalog(chatTools);
     const messages = [{ role: 'system', content: sysMsg }, ...trimHistoryImages(cleanHistory)];
 
@@ -2620,13 +2692,22 @@ async function handleChat(request, env, auth, ctx) {
       } else {
         let msg = isAbortError(e) ? (runCtl.signal.aborted ? '请求已取消' : '处理中断') : ((e && e.message) || '处理失败');
         emit({ error: msg });
-        if (durableUsed) await finishRun(env, runId, runCtl.signal.aborted ? 'canceled' : 'error');
+        try {
+          await insertAssistantMessage(env, sessionId, '（AI 没有返回内容：' + String(msg).slice(0, 180) + '）', '', '[]', agentMode, runId);
+        } catch (e) {
+          console.log('[insert] chat-error-note failed err=' + String((e && e.name) || 'Error'));
+        }
+        await finishRun(env, runId, runCtl.signal.aborted ? 'canceled' : 'error');
       }
     }
 
     try {
       if (success && (acc.trim() || rAcc.trim() || tCalls.length > 0)) {
-        await insertAssistantMessage(env, sessionId, acc || '', rAcc || '', JSON.stringify({ v: 2, tools: tCalls, timeline }), agentMode, runId);
+        try {
+          await insertAssistantMessage(env, sessionId, acc || '', rAcc || '', JSON.stringify({ v: 2, tools: tCalls, timeline }), agentMode, runId);
+        } catch (e) {
+          console.log('[insert] chat failed err=' + String((e && e.name) || 'Error'));
+        }
       }
       if (success && durableUsed) await finishRun(env, runId, 'done');
       finishLog({ stage: success ? (durableUsed ? 'done' : 'stream-done') : 'stream-error', src: 'chat',
@@ -2693,10 +2774,10 @@ async function runAgent(messages, env, ctx, emit, signal, model, searchEnabled, 
   let box = null;
   if (uid) {
     try {
-      const me = await env.DB.prepare('SELECT ai_key, ai_base, ai_model, ib_key, ib_machine FROM users WHERE id = ?').bind(uid).first();
+      const me = await env.DB.prepare('SELECT ai_key, ai_base, ai_model, ai_proto, ib_key, ib_machine FROM users WHERE id = ?').bind(uid).first();
       if (me && me.ai_key) {
         const k = await decryptSecret(env, me.ai_key);
-        if (k) genv = { ...env, AI_API_KEY: k, AI_BASE_URL: me.ai_base || env.AI_BASE_URL, AI_MODEL: me.ai_model || env.AI_MODEL };
+        if (k) genv = { ...env, AI_API_KEY: k, AI_BASE_URL: me.ai_base || env.AI_BASE_URL, AI_MODEL: me.ai_model || env.AI_MODEL, AI_PROTO: (String(me.ai_proto || '').trim() ? normalizeProto(me.ai_proto) : await platformProto(env)) };
       }
       if (me && me.ib_key) {
         const bk = await decryptSecret(env, me.ib_key);
@@ -2705,9 +2786,7 @@ async function runAgent(messages, env, ctx, emit, signal, model, searchEnabled, 
     } catch (e) {}
   }
 
-  let activeTools = [];
-  if (agentMode) activeTools = searchEnabled ? [...AGENT_TOOLS, ...SEARCH_TOOLS] : AGENT_TOOLS;
-  else if (searchEnabled) activeTools = SEARCH_TOOLS;
+  let activeTools = resolveActiveTools(agentMode, searchEnabled);
   if (activeTools.length === 0) activeTools = null;
 
   let toolExecCount = 0;      // 本次 invocation 已真正执行（含网络请求）的工具次数
@@ -2734,7 +2813,7 @@ async function runAgent(messages, env, ctx, emit, signal, model, searchEnabled, 
 
     let completion;
     try {
-      completion = await streamCompletion(agentMode ? withAgentRuntimeGuard(convo) : convo, genv, callOpts);
+      completion = await callModel(agentMode ? withAgentRuntimeGuard(convo) : convo, genv, callOpts);
     } catch (e) {
       // 上游若不接受图片输入，摘掉图片消息重试一次，并记住不要再发
       const hasImg = convo.some((m) => m && m._img);
@@ -2742,7 +2821,7 @@ async function runAgent(messages, env, ctx, emit, signal, model, searchEnabled, 
       if (hasImg) {
         visionOk = false;
         for (let i = convo.length - 1; i >= 0; i--) if (convo[i] && convo[i]._img) convo.splice(i, 1);
-        completion = await streamCompletion(agentMode ? withAgentRuntimeGuard(convo) : convo, genv, callOpts);
+        completion = await callModel(agentMode ? withAgentRuntimeGuard(convo) : convo, genv, callOpts);
       } else {
         throw e;
       }
@@ -2868,7 +2947,7 @@ async function runAgent(messages, env, ctx, emit, signal, model, searchEnabled, 
     if (budgetExhausted) {
       try {
         convo.push({ role: 'system', content: '工具预算已用尽，禁止再调用任何工具。直接输出汇报：已完成什么（附路径/命令/界面证据）、卡在哪一步、用户下一步该怎么做。' });
-        await streamCompletion(agentMode ? withAgentRuntimeGuard(convo) : convo, genv, {
+        await callModel(agentMode ? withAgentRuntimeGuard(convo) : convo, genv, {
           tools: null,
           onDelta: (d) => { emit({ delta: d }); if (onText) onText(d); },
           onReasoning: (r) => { emit({ reasoning: r }); if (onReasoning) onReasoning(r); },
@@ -3647,36 +3726,325 @@ async function searchDuckDuckGo(query, env) {
 }
 
 /* ==================== AI 流式通信（保持不变） ==================== */
+/* ==================== 双协议引擎 ====================
+   AMD TokenFactory 在 OpenAI 协议(/chat/completions)下会把思维链剥掉，只留 reasoning_tokens 计数；
+   而 Anthropic 协议(/v1/messages)会完整回传 thinking block。
+   因此协议做成可选：用户/环境变量明确指定 openai 或 anthropic；auto 时无工具走 anthropic、有工具走 openai。 */
+function normalizeProto(v) {
+  const t = String(v || '').trim().toLowerCase();
+  if (t === 'anthropic' || t === 'claude' || t === 'messages') return 'anthropic';
+  return 'openai';
+}
+
+// data URL -> Anthropic 图片块；http 链接无法直接读，降级成一句说明
+function toAnthropicContent(content) {
+  if (content == null) return '';
+  if (typeof content === 'string') return content;
+  if (!Array.isArray(content)) return String(content);
+  const out = [];
+  for (const p of content) {
+    if (!p) continue;
+    if (p.type === 'text') { if (p.text) out.push({ type: 'text', text: String(p.text) }); continue; }
+    if (p.type === 'image_url') {
+      const url = String((p.image_url && p.image_url.url) || '');
+      const m = /^data:([^;]+);base64,(.+)$/s.exec(url);
+      if (m) out.push({ type: 'image', source: { type: 'base64', media_type: m[1], data: m[2] } });
+      else out.push({ type: 'text', text: '[图片链接已省略]' });
+    }
+  }
+  if (!out.length) out.push({ type: 'text', text: '(空)' });
+  return out;
+}
+
+async function streamAnthropicMessages(messages, env, { tools, onDelta, onReasoning, signal, model, maxTokens, HARD_MS } = {}) {
+  const base = String(env.AI_BASE_URL || '').replace(/\/+$/, '');
+  const sysParts = [];
+  const msgs = [];
+  for (const m of messages || []) {
+    if (!m) continue;
+    if (m.role === 'system') {
+      const t = typeof m.content === 'string' ? m.content : '';
+      if (t.trim()) sysParts.push(t);
+      continue;
+    }
+    if (m.role === 'tool') {
+      msgs.push({
+        role: 'user',
+        content: [{ type: 'tool_result', tool_use_id: String(m.tool_call_id || 'x'), content: String(m.content == null ? '(空)' : m.content) }],
+      });
+      continue;
+    }
+    if (m.role === 'assistant') {
+      const blocks = [];
+      const txt = typeof m.content === 'string' ? m.content : '';
+      if (txt.trim()) blocks.push({ type: 'text', text: txt });
+      if (Array.isArray(m.tool_calls)) {
+        for (const tc of m.tool_calls) {
+          if (!tc) continue;
+          let input = {};
+          try { input = JSON.parse((tc.function && tc.function.arguments) || '{}') || {}; } catch (e) { input = {}; }
+          blocks.push({ type: 'tool_use', id: String(tc.id || ''), name: String((tc.function && tc.function.name) || ''), input });
+        }
+      }
+      if (!blocks.length) continue;
+      msgs.push({ role: 'assistant', content: blocks });
+      continue;
+    }
+    // user
+    const c = toAnthropicContent(m.content);
+    if (typeof c === 'string' && !c.trim()) continue;
+    msgs.push({ role: 'user', content: c });
+  }
+  if (!msgs.length) throw new Error('空对话，跳过 Anthropic');
+
+  const uniqueTools = [];
+  const seenTool = new Set();
+  for (const t of tools || []) {
+    const fn = t && t.function;
+    if (!fn || !fn.name || seenTool.has(fn.name)) continue;
+    seenTool.add(fn.name);
+    uniqueTools.push({ name: fn.name, description: String(fn.description || ''), input_schema: fn.parameters || { type: 'object', properties: {} } });
+  }
+
+  const mt = Math.min(Math.max(1024, Number(maxTokens) || 8192), 16000);
+  // 默认流式（与 OpenAI 通道对齐）。个别上游会吐几个字就静默挂住，
+  // 这里用空闲超时兜底：静默超过阈值就判定流中断，保留已收内容并补一次正文。
+  // ANTH_STREAM=0 可单独关闭该协议的流式。
+  const useStream = String(env.ANTH_STREAM || '1') !== '0';
+  const body = { model: model || env.AI_MODEL, max_tokens: mt, messages: msgs, stream: useStream };
+  if (sysParts.length) body.system = sysParts.join('\n\n');
+  // thinking 与 tools 同时开启时，Anthropic 要求把上一轮的 thinking block（含 signature）原样回传，
+  // 我们目前不保存 signature，所以有工具时只走纯工具模式，保证调用链稳定。
+  // 带工具时也开启 thinking：网关不校验历史 thinking 签名，可正常共存；
+  // 若某个上游要求回传签名而拒绝，下面会在 400 时自动降级重试。
+  body.thinking = { type: 'enabled', budget_tokens: Math.max(1024, Math.min(4096, Math.floor(mt / 2))) };
+  if (uniqueTools.length) {
+    body.tools = uniqueTools;
+    body.tool_choice = { type: 'auto' };
+  }
+
+  const hard = Math.max(30000, Number(HARD_MS) || 120000);
+  const post = () => fetch(base + '/messages', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'x-api-key': String(env.AI_API_KEY || ''), 'anthropic-version': '2023-06-01' },
+    body: JSON.stringify(body),
+    signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(hard)]) : AbortSignal.timeout(hard),
+  });
+  let res = await post();
+  if (!res.ok) {
+    const t = await res.text();
+    // 上游要求回传 thinking 签名时，去掉 thinking 再试一次，保证有回答
+    if (res.status === 400 && body.thinking && /thinking|signature|budget_tokens/i.test(t)) {
+      console.log('[anth] 去掉 thinking 重试: ' + t.slice(0, 120));
+      delete body.thinking;
+      res = await post();
+      if (!res.ok) {
+        const t2 = await res.text();
+        throw new Error('HTTP ' + res.status + ' ' + t2.slice(0, 180));
+      }
+    } else {
+      throw new Error('HTTP ' + res.status + ' ' + t.slice(0, 180));
+    }
+  }
+
+  let content = '', reason = '', finishReason = '', upstreamErr = '';
+  const toolCalls = [];
+  const ctype = String(res.headers.get('content-type') || '');
+
+  // 上游偶发忽略 stream:true，直接回整包 JSON
+  if (ctype.indexOf('application/json') !== -1) {
+    const j = await res.json();
+    // 分段回放：前端仍是渐进出现，而不是憋一大段一次性插入
+    const replay = (full, cb) => {
+      if (!full) return;
+      const stepN = Math.max(80, Math.ceil(full.length / 10));
+      for (let i = 0; i < full.length; i += stepN) cb(full.slice(i, i + stepN));
+    };
+    for (const b of j.content || []) {
+      if (b.type === 'thinking' && b.thinking) {
+        reason += b.thinking;
+        if (onReasoning) replay(b.thinking, onReasoning);
+      } else if (b.type === 'text' && b.text) {
+        content += b.text;
+        if (onDelta) replay(b.text, onDelta);
+      } else if (b.type === 'tool_use') {
+        toolCalls.push({ id: b.id, type: 'function', function: { name: b.name, arguments: JSON.stringify(b.input || {}) } });
+      }
+    }
+    finishReason = j.stop_reason || 'stop';
+    if (finishReason === 'tool_use') finishReason = 'tool_calls';
+    console.log('[anth] (json) content=' + content.length + ' reason=' + reason.length + ' tools=' + toolCalls.length);
+    return { content, toolCalls, finishReason };
+  }
+
+  const reader = res.body.getReader();
+  const dec = new TextDecoder();
+  let buffer = '';
+  const started = Date.now();
+  const idleMs = Math.max(4000, Number(env.ANTH_IDLE_MS) || 10000);
+  let lastProgress = Date.now();
+  let stalled = false;
+  // 流式下 tool_use 的参数是分片 JSON，需要按 block 累积
+  const blockState = {};
+  const handleEvt = (js) => {
+    let ev;
+    try { ev = JSON.parse(js); } catch (e) { return; }
+    if (ev.type === 'content_block_start') {
+      const b = ev.content_block || {};
+      blockState[ev.index] = { type: b.type, id: b.id, name: b.name, text: b.text || '', thinking: b.thinking || '', json: '' };
+      if (b.type === 'text' && b.text) { content += b.text; onDelta && onDelta(b.text); }
+      if (b.type === 'thinking' && b.thinking) { reason += b.thinking; onReasoning && onReasoning(b.thinking); }
+    } else if (ev.type === 'content_block_delta') {
+      const d = ev.delta || {};
+      const st = blockState[ev.index] || (blockState[ev.index] = { json: '' });
+      if (d.type === 'thinking_delta' && d.thinking) { reason += d.thinking; onReasoning && onReasoning(d.thinking); }
+      else if (d.type === 'text_delta' && d.text) { content += d.text; onDelta && onDelta(d.text); }
+      else if (d.type === 'input_json_delta' && d.partial_json) { st.json = (st.json || '') + d.partial_json; }
+    } else if (ev.type === 'content_block_stop') {
+      const st = blockState[ev.index];
+      if (st && st.type === 'tool_use') {
+        let input = {};
+        try { input = JSON.parse(st.json || '{}') || {}; } catch (e) { input = {}; }
+        toolCalls.push({ id: st.id, type: 'function', function: { name: st.name, arguments: JSON.stringify(input) } });
+      }
+    } else if (ev.type === 'message_delta') {
+      const sr = (ev.delta && ev.delta.stop_reason) || '';
+      if (sr) finishReason = sr;
+    } else if (ev.type === 'error') {
+      upstreamErr = JSON.stringify(ev.error || ev).slice(0, 200);
+    }
+  };
+
+  // 同一个流只允许一个 pending read：这里复用同一个 promise，超时不会叠加第二次 read
+  let pendingRead = reader.read();
+  while (true) {
+    if (Date.now() - started > hard) { stalled = true; break; }
+    if (Date.now() - lastProgress > idleMs) { stalled = true; break; }
+    const race = await Promise.race([
+      pendingRead.then((v) => ({ __v: v })),
+      new Promise((r) => setTimeout(() => r({ __idle: true }), Math.min(3000, idleMs))),
+    ]);
+    if (race && race.__idle) continue;
+    const { done, value } = race.__v;
+    if (done) break;
+    pendingRead = reader.read();
+    lastProgress = Date.now();
+    buffer += dec.decode(value, { stream: true });
+    let nl;
+    while ((nl = buffer.indexOf('\n')) >= 0) {
+      const line = buffer.slice(0, nl).replace(/\r$/, '');
+      buffer = buffer.slice(nl + 1);
+      if (!line.startsWith('data:')) continue;
+      const js = line.slice(5).trim();
+      if (!js || js === '[DONE]') continue;
+      handleEvt(js);
+    }
+  }
+  try { await reader.cancel(); } catch (e) {}
+  if (upstreamErr) throw new Error('上游拒绝：' + upstreamErr);
+
+  // 只产出思考、没有正文（或流提前中断）：补一次非流式请求，拿到真正的回答
+  if (!content.trim() && !toolCalls.length) {
+    try {
+      const plain = { model: body.model, max_tokens: Math.min(mt, 4096), messages: msgs };
+      if (body.system) plain.system = body.system;
+      plain.messages = [...msgs, { role: 'user', content: '请直接给出最终答案，不要重复推理过程。' }];
+      const r2 = await fetch(base + '/messages', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'x-api-key': String(env.AI_API_KEY || ''), 'anthropic-version': '2023-06-01' },
+        body: JSON.stringify(plain),
+        signal: AbortSignal.timeout(45000),
+      });
+      if (r2.ok) {
+        const j2 = await r2.json();
+        for (const b of j2.content || []) {
+          if (b.type === 'text' && b.text) { content += b.text; onDelta && onDelta(b.text); }
+          else if (b.type === 'tool_use') {
+            toolCalls.push({ id: b.id, type: 'function', function: { name: b.name, arguments: JSON.stringify(b.input || {}) } });
+          }
+        }
+        if (j2.stop_reason) finishReason = j2.stop_reason;
+        console.log('[anth] 补正文 len=' + content.length);
+      }
+    } catch (e) {
+      console.log('[anth] 补正文失败: ' + String((e && e.message) || e).slice(0, 120));
+    }
+  }
+
+  if (finishReason === 'tool_use') finishReason = 'tool_calls';
+  if (!finishReason) finishReason = stalled ? 'incomplete' : 'stop';
+  console.log('[anth] content=' + content.length + ' reason=' + reason.length + ' tools=' + toolCalls.length + ' finish=' + finishReason);
+  return { content, toolCalls, finishReason };
+}
+
+/* 统一入口：所有模型调用都走这里，按协议分发 */
+async function callModel(messages, env, opts = {}) {
+  const proto = normalizeProto(env.AI_PROTO);
+  if (proto === 'anthropic') return await streamAnthropicMessages(messages, env, opts);
+  if (proto === 'openai') return await streamCompletion(messages, env, opts);
+  // 只支持两种协议：未显式选 Anthropic 的一律走 OpenAI 兼容通道
+  return await streamCompletion(messages, env, opts);
+}
+
 async function streamCompletion(messages, env, { tools, onDelta, onReasoning, signal, model, temperature } = {}) {
   if (!env.AI_BASE_URL || !env.AI_API_KEY) throw new Error('AI 配置缺失');
   // 输出上限不再卡在 8K：推理模型会把额度烧在思考上，正文就成空的了。
   // 默认给到 65535，上游若嫌大（400 里会提 max_tokens/too large），自动对半退让，不影响正常请求。
   let maxTokens = Math.max(1024, Number(env.MAX_OUTPUT_TOKENS) || 65535);
+  // 整个请求（含读流）的硬上限。必须放在函数作用域：读流循环在 for 之外，作用域内声明会取不到
+  const HARD_MS = Math.max(30000, Number(env.AI_HARD_MS) || 120000);
 
-  const safeMessages = messages.map((m) => {
-    if (!m || !m._img) return m;
-    const { _img, ...rest } = m;
-    return rest;
-  });
+  const safeMessages = messages
+    .filter((m) => {
+      if (!m) return false;
+      // 空正文且没有工具调用的 assistant 消息：严格的上游网关会整条拒绝（Validation error: message content cannot be empty）
+      if (m.role === 'assistant' && !String(m.content || '').trim() && !(Array.isArray(m.tool_calls) && m.tool_calls.length)) return false;
+      return true;
+    })
+    .map((m) => {
+      const { _img, ...rest } = m;
+      // tool 消息不能删（会破坏 tool_call 配对），空内容补一个占位字符
+      if (rest.role === 'tool' && !String(rest.content || '').trim()) rest.content = '(空)';
+      if (rest.content == null) rest.content = '';
+      return rest;
+    });
   const body = { model: model || env.AI_MODEL, messages: safeMessages, stream: true, max_tokens: maxTokens };
   const temp = temperature == null ? undefined : Number(temperature);
   if (Number.isFinite(temp)) body.temperature = temp;
-  if (tools) { body.tools = tools; body.tool_choice = 'auto'; }
+  if (tools && tools.length) {
+    // 同一批工具里出现同名函数时，严格的网关会整条拒绝（Tool names must be unique）
+    const seen = new Set();
+    const uniq = [];
+    for (const t of tools) {
+      const fn = t && t.function;
+      const nm = fn && fn.name;
+      if (!nm || seen.has(nm)) continue;
+      seen.add(nm);
+      uniq.push(t);
+    }
+    body.tools = uniq;
+    body.tool_choice = 'auto';
+  }
   const base = String(env.AI_BASE_URL).replace(/\/+$/, '');
 
   let res = null;
   let lastErr = '';
   for (let attempt = 0; attempt < 3; attempt++) {
     body.max_tokens = maxTokens;
+    // 上游整体超时：必须在整个请求（含读流）上生效。
+    // 这里不能用 setTimeout —— Workflow 的 step 里 JS 定时器不可靠，永远不触发，请求就无限挂着。
+    const hardSig = AbortSignal.timeout(HARD_MS);
+    const sig = signal ? AbortSignal.any([signal, hardSig]) : hardSig;
     try {
       res = await fetch(base + '/chat/completions', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + env.AI_API_KEY },
         body: JSON.stringify(body),
-        signal,
+        signal: sig,
       });
     } catch (e) {
-      if (isAbortError(e)) throw e;
+      if (signal && signal.aborted) throw e;
+      if (isAbortError(e)) throw new Error(`上游 ${Math.round(HARD_MS / 1000)} 秒无响应（超时）`);
       throw new Error(`AI 接口网络错误：${e.message}`);
     }
     if (res.ok) break;
@@ -3702,12 +4070,17 @@ async function streamCompletion(messages, env, { tools, onDelta, onReasoning, si
     if (!p || p === '[DONE]') return;
     let chunk;
     try { chunk = JSON.parse(p); } catch (e) { return; }
+    // 上游把错误塞进 SSE（event: error / data 里带 error 字段），原来被静默忽略 → 表现为“跑完但 0 字”
+    if (chunk && chunk.error) {
+      const em = (chunk.error && (chunk.error.message || chunk.error.type)) || JSON.stringify(chunk.error);
+      throw new Error('上游拒绝：' + String(em).slice(0, 300));
+    }
     const choice = chunk.choices && chunk.choices[0];
     if (!choice) return;
     const delta = choice.delta || {};
 
-    if (typeof delta.reasoning_content === 'string' && delta.reasoning_content) onReasoning && onReasoning(delta.reasoning_content);
-    if (typeof delta.content === 'string' && delta.content) { content += delta.content; onDelta && onDelta(delta.content); }
+    if (typeof delta.reasoning_content === 'string' && delta.reasoning_content) { lastProgress = Date.now(); onReasoning && onReasoning(delta.reasoning_content); }
+    if (typeof delta.content === 'string' && delta.content) { content += delta.content; lastProgress = Date.now(); onDelta && onDelta(delta.content); }
 
     if (Array.isArray(delta.tool_calls)) {
       for (const tc of delta.tool_calls) {
@@ -3721,9 +4094,43 @@ async function streamCompletion(messages, env, { tools, onDelta, onReasoning, si
     if (choice.finish_reason) finishReason = choice.finish_reason;
   }
 
+  // 有的上游（例如 Radeon 网关）吐完正文后既不发 finish_reason 也不发 [DONE]，连接一直挂着。
+  // 没有空闲超时的话这里会永远等下去，前端就是“一直在跑、什么也不出”。
+  const IDLE_MS = Math.max(5000, Number(env.AI_IDLE_MS) || 20000);
+  const hardDeadline = Date.now() + HARD_MS;
+  let sawData = false;
+  let lastProgress = Date.now();
   while (true) {
-    const { done, value } = await reader.read();
+    let race;
+    try {
+      race = await Promise.race([
+        reader.read().then((r) => ({ r })),
+        new Promise((res) => setTimeout(() => res({ idle: true }), IDLE_MS)),
+      ]);
+    } catch (e) {
+      if (signal && signal.aborted) throw e;
+      if (isAbortError(e)) throw new Error(`上游 ${Math.round(IDLE_MS / 1000)} 秒无响应（超时）`);
+      throw e;
+    }
+    if (Date.now() > hardDeadline) {
+      if (content || finishReason || toolCalls.length) { try { await reader.cancel(); } catch (e) {} break; }
+      throw new Error(`上游 ${Math.round(HARD_MS / 1000)} 秒没有产出任何内容`);
+    }
+    if (race.idle) {
+      // 已经收到过数据：当上游“静默结束”，用已拿到的内容正常返回
+      if (sawData || content || finishReason || toolCalls.length) {
+        try { await reader.cancel(); } catch (e) {}
+        break;
+      }
+      throw new Error(`上游 ${Math.round(IDLE_MS / 1000)} 秒没有任何数据（连接空转）`);
+    }
+    const { done, value } = race.r;
     if (done) break;
+    sawData = true;
+    if ((content || finishReason || toolCalls.length) && Date.now() - lastProgress > 25000) {
+      try { await reader.cancel(); } catch (e) {}
+      break;
+    }
     buffer += decoder.decode(value, { stream: true });
     let nl;
     while ((nl = buffer.indexOf('\n')) >= 0) {
@@ -3732,6 +4139,34 @@ async function streamCompletion(messages, env, { tools, onDelta, onReasoning, si
     }
   }
   if (buffer.trim()) handleLine(buffer);
+
+  // 流式一点内容都没给（只发了空包或直接挂断）：用非流式再要一次，避免“跑完 0 字”
+  if (!content && !finishReason && !toolCalls.filter(Boolean).length) {
+    try {
+      const plain = { ...body, stream: false };
+      const res2 = await fetch(base + '/chat/completions', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + env.AI_API_KEY },
+        body: JSON.stringify(plain),
+        signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(60000)]) : AbortSignal.timeout(60000),
+      });
+      if (res2.ok) {
+        const j = await res2.json();
+        const ch0 = (j.choices && j.choices[0]) || null;
+        const m = ch0 && ch0.message;
+        if (m) {
+          const c = typeof m.content === 'string' ? m.content : '';
+          if (c) { content = c; onDelta && onDelta(c); }
+          if (typeof m.reasoning_content === 'string' && m.reasoning_content) onReasoning && onReasoning(m.reasoning_content);
+          if (Array.isArray(m.tool_calls) && m.tool_calls.length) toolCalls.push(...m.tool_calls);
+          finishReason = ch0.finish_reason || 'stop';
+        }
+      }
+    } catch (e) {
+      console.log('[stream] fallback failed err=' + String((e && e.name) || 'Error'));
+    }
+  }
+
   return { content, toolCalls: toolCalls.filter(Boolean), finishReason };
 }
 
@@ -4208,6 +4643,8 @@ async function handleMe(request, env, auth) {
     byok: !!aiKey,
     ai: {
       has: !!aiKey, tail: tailOf(aiKey), base: u.ai_base || '', model: u.ai_model || '',
+      proto: normalizeProto(u.ai_proto || ''),
+      env_proto: await platformProto(env),
       source: aiSource,
       // 平台 key 的尾号只给管理员看，普通用户只需要知道“平台有提供”
       env_tail: isAdmin && aiSource === 'env' ? tailOf(envAi) : '',
@@ -4237,6 +4674,7 @@ async function handleUpdateKeys(request, env, auth) {
   }
   if (typeof body.ai_base === 'string') { sets.push('ai_base = ?'); vals.push(body.ai_base.trim()); }
   if (typeof body.ai_model === 'string') { sets.push('ai_model = ?'); vals.push(body.ai_model.trim()); }
+  if (typeof body.ai_proto === 'string') { sets.push('ai_proto = ?'); vals.push(normalizeProto(body.ai_proto)); }
 
   if (body.clear_ib === true) { sets.push("ib_key = ''", "ib_machine = ''"); }
   else {
@@ -4331,7 +4769,8 @@ async function handleAdminSettings(request, env) {
   const mode = await getSetting(env, 'reg_mode', 'approval');
   const defaultQuota = Number(await getSetting(env, 'default_quota', '0')) || 0;
   const pending = Number((await env.DB.prepare("SELECT COUNT(*) AS n FROM users WHERE status = 'pending'").first() || {}).n || 0);
-  return json({ reg_mode: mode, default_quota: defaultQuota, modes: REG_MODES, pending }, 200, request, env);
+  const proto = await platformProto(env);
+  return json({ reg_mode: mode, default_quota: defaultQuota, modes: REG_MODES, pending, platform_ai_proto: proto, proto_source: (await getSetting(env, 'platform_ai_proto', '')) ? 'db' : 'env' }, 200, request, env);
 }
 
 async function handleAdminSettingsUpdate(request, env) {
@@ -4346,6 +4785,11 @@ async function handleAdminSettingsUpdate(request, env) {
     const q = Number(body.default_quota);
     if (!Number.isFinite(q) || q < 0) return json({ error: 'default_quota 必须是 ≥0 的数字' }, 400, request, env);
     await setSetting(env, 'default_quota', String(Math.round(q)));
+  }
+  if (body.platform_ai_proto != null) {
+    const v = String(body.platform_ai_proto);
+    if (!['openai', 'anthropic'].includes(String(v).trim().toLowerCase())) return json({ error: 'platform_ai_proto 只能是 openai 或 anthropic' }, 400, request, env);
+    await setSetting(env, 'platform_ai_proto', normalizeProto(v));
   }
   return json({ ok: true }, 200, request, env);
 }
@@ -4394,7 +4838,7 @@ async function handleDiagAgent(request, env) {
   await env.DB.prepare('INSERT OR IGNORE INTO sessions (id, title, created_at, updated_at) VALUES (?, ?, ?, ?)')
     .bind(sessionId, prompt.slice(0, 30), now, now).run();
   await insertMessage(env, sessionId, 'user', prompt, null);
-  const messages = [{ role: 'system', content: AGENT_SYSTEM_PROMPT + '\n\n' + buildToolCatalog([...AGENT_TOOLS, ...SEARCH_TOOLS]) }, { role: 'user', content: prompt }];
+  const messages = [{ role: 'system', content: AGENT_SYSTEM_PROMPT + '\n\n' + buildToolCatalog(resolveActiveTools(true, true)) }, { role: 'user', content: prompt }];
   const runId = crypto.randomUUID();
   const diagOwner = await createWorkflowRun(env, runId, sessionId, {
     v: 1, runId, sessionId, model: env.AI_MODEL, searchEnabled: false, agentMode: true,
@@ -4914,6 +5358,12 @@ async function ensureRunIdColumns(env) {
 async function insertAssistantMessage(env, sessionId, content, reasoning, toolCallsJson, agentMode, runId) {
   content = stripInternalTalk(content);
   toolCallsJson = stripInternalTalkFromTimeline(toolCallsJson);
+  // 正文、思考、工具全空：也要落一条明确的占位，否则历史里就是一条什么都没有的回复
+  let _hasTool = false;
+  try { const _t = JSON.parse(toolCallsJson || '[]'); _hasTool = Array.isArray(_t) && _t.length > 0; } catch (e) {}
+  if (!String(content || '').trim() && !String(reasoning || '').trim() && !_hasTool) {
+    content = '（AI 没有返回任何内容）';
+  }
   const size = textBytes(content) + textBytes(reasoning) + textBytes(toolCallsJson);
   const now = Date.now();
   await ensureAgentModeColumn(env);
@@ -5208,4 +5658,491 @@ async function purgeIfNeeded(env, force, protectId) {
   st = await dbStats(env);
   st.dropped = dropped;
   return st;
+}
+/* ==================== 临时调试接口（排查用，事后删除） ==================== */
+async function handleDbg(request, env) {
+  const u = new URL(request.url);
+  const q = String(u.searchParams.get('q') || 'ping');
+  const t0 = Date.now();
+  try {
+    if (q === 'ping') return json({ ok: true, build: 'dbg-1', now: Date.now() }, 200, request, env);
+
+    if (q === 'users') {
+      const r = await env.DB.prepare(
+        `SELECT id, username, role, status, ai_base, ai_model,
+                length(ai_key) AS key_len, length(ib_key) AS ib_len, ib_machine,
+                quota_tokens, month_tokens, created_at
+           FROM users ORDER BY created_at ASC`
+      ).all();
+      return json({ rows: r.results || [] }, 200, request, env);
+    }
+
+    if (q === 'runs') {
+      const limit = Math.min(50, Number(u.searchParams.get('limit') || 10) || 10);
+      const r = await env.DB.prepare(
+        `SELECT id, session_id, status, created_at, updated_at, owner, message_id
+           FROM agent_runs ORDER BY updated_at DESC LIMIT ?`
+      ).bind(limit).all();
+      return json({ rows: r.results || [], now: Date.now() }, 200, request, env);
+    }
+
+    if (q === 'env') {
+      // 只回显平台配置的“形状”，不回显密钥本体
+      return json({
+        ai_base: String(env.AI_BASE_URL || ''),
+        ai_model: String(env.AI_MODEL || ''),
+        has_api_key: !!String(env.AI_API_KEY || ''),
+        api_key_len: String(env.AI_API_KEY || '').length,
+        available_models: String(env.AVAILABLE_MODELS || ''),
+        resume_base: String(env.RESUME_BASE_URL || ''),
+        max_output_tokens: String(env.MAX_OUTPUT_TOKENS || ''),
+        ai_proto: String(env.AI_PROTO || '(未设置)'),
+        proto_effective: normalizeProto(env.AI_PROTO),
+      }, 200, request, env);
+    }
+
+    // 用某个用户自己的配置（或平台配置）真实打一次上游，直接看返回什么
+    if (q === 'probe') {
+      const uid = String(u.searchParams.get('uid') || '');
+      const stream = u.searchParams.get('stream') === '1';
+      let row = null;
+      if (uid) {
+        row = await env.DB.prepare('SELECT * FROM users WHERE id = ?').bind(uid).first();
+        if (!row) return json({ error: 'user not found', uid }, 404, request, env);
+      }
+      const ownKey = row && row.ai_key ? await decryptSecret(env, row.ai_key) : '';
+      const key = ownKey || String(env.AI_API_KEY || '');
+      const base = String((row && row.ai_base) || env.AI_BASE_URL || '').replace(/\/+$/, '');
+      const model = String((row && row.ai_model) || env.AI_MODEL || '');
+      const src = ownKey ? 'own' : 'env';
+      if (!base || !key) return json({ error: 'missing config', src, base, model }, 400, request, env);
+
+      const url = base + '/chat/completions';
+      const started = Date.now();
+      let status = 0, body = '', err = '';
+      try {
+        const res = await fetch(url, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + key },
+          body: JSON.stringify({ model, messages: [{ role: 'user', content: 'ping' }], max_tokens: 16, stream: !!stream }),
+          signal: AbortSignal.timeout(25000),
+        });
+        status = res.status;
+        body = (await res.text()).slice(0, 800);
+      } catch (e) {
+        err = String((e && (e.name + ': ' + e.message)) || e);
+      }
+      return json({
+        uid: uid || '(env)', src, base, model, url,
+        key_tail: key ? key.slice(-4) : '', key_len: key.length,
+        status, ms: Date.now() - started, err, body,
+      }, 200, request, env);
+    }
+
+    // 检查存进去的 key 文本本身是否有粘贴污染（空格/换行/引号/多余前缀）
+    if (q === 'keychk') {
+      const uid = String(u.searchParams.get('uid') || '');
+      const row = await env.DB.prepare('SELECT * FROM users WHERE id = ?').bind(uid).first();
+      if (!row) return json({ error: 'user not found', uid }, 404, request, env);
+      const raw = row.ai_key ? await decryptSecret(env, row.ai_key) : '';
+      const k = String(raw || '');
+      return json({
+        uid,
+        base: row.ai_base || '',
+        model: row.ai_model || '',
+        len: k.length,
+        len_trimmed: k.trim().length,
+        has_space: /\s/.test(k),
+        has_newline: /[\r\n]/.test(k),
+        has_wrap_quote: /^["'`]|["'`]$/.test(k),
+        has_bearer_prefix: /^bearer\s/i.test(k),
+        ascii_only: /^[\x21-\x7e]+$/.test(k),
+        prefix: k ? k.slice(0, 3) + '***' : '',
+        tail: k ? k.slice(-4) : '',
+      }, 200, request, env);
+    }
+
+    if (q === 'run') {
+      const id = String(u.searchParams.get('id') || '');
+      const row = await env.DB.prepare('SELECT * FROM agent_runs WHERE id = ?').bind(id).first();
+      if (!row) return json({ error: 'not found' }, 404, request, env);
+      let keys = null;
+      try { keys = Object.keys(JSON.parse(row.state || '{}')); } catch (e) { keys = 'parse_error'; }
+      let nmsg = 0, nconvo = 0;
+      try { const st = JSON.parse(row.state || '{}'); nconvo = Array.isArray(st.messages) ? st.messages.length : 0; } catch (e) {}
+      return json({
+        id: row.id, session_id: row.session_id, status: row.status, owner: row.owner,
+        message_id: row.message_id, created_at: row.created_at, updated_at: row.updated_at,
+        age_sec: Math.round((Date.now() - Number(row.updated_at || 0)) / 1000),
+        state_keys: keys, convo_len: nconvo, state_bytes: String(row.state || '').length,
+      }, 200, request, env);
+    }
+
+    if (q === 'events') {
+      const rid = String(u.searchParams.get('run') || '');
+      const limit = Math.min(100, Number(u.searchParams.get('limit') || 30) || 30);
+      const r = await env.DB.prepare(
+        'SELECT seq, data, created_at FROM agent_events WHERE run_id = ? ORDER BY seq DESC LIMIT ?'
+      ).bind(rid, limit).all();
+      return json({ run: rid, rows: (r.results || []).map((x) => ({ seq: x.seq, at: x.created_at, p: String(x.data || '').slice(0, 220) })) }, 200, request, env);
+    }
+
+    // 用“带工具 + 大 max_tokens”的完整请求体复现真实 chat 场景（30s 上限）
+    if (q === 'probe2') {
+      const uid = String(u.searchParams.get('uid') || '');
+      const row = await env.DB.prepare('SELECT * FROM users WHERE id = ?').bind(uid).first();
+      if (!row) return json({ error: 'user not found' }, 404, request, env);
+      const ownKey = row.ai_key ? await decryptSecret(env, row.ai_key) : '';
+      const key = ownKey || String(env.AI_API_KEY || '');
+      const base = String(row.ai_base || env.AI_BASE_URL || '').replace(/\/+$/, '');
+      const model = String(row.ai_model || env.AI_MODEL || '');
+      const body = {
+        model,
+        messages: [
+          { role: 'system', content: 'You are a helpful assistant with tools.' },
+          { role: 'user', content: 'ping' },
+        ],
+        stream: true,
+        max_tokens: 65535,
+        tools: [{ type: 'function', function: { name: 'noop', description: 'noop', parameters: { type: 'object', properties: {} } } }],
+        tool_choice: 'auto',
+      };
+      const st = Date.now();
+      let status = 0, bodyTxt = '', err = '', firstByteMs = null;
+      try {
+        const res = await fetch(base + '/chat/completions', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + key },
+          body: JSON.stringify(body),
+          signal: AbortSignal.timeout(30000),
+        });
+        status = res.status;
+        firstByteMs = Date.now() - st;
+        bodyTxt = (await res.text()).slice(0, 400);
+      } catch (e) { err = String((e && (e.name + ': ' + e.message)) || e); }
+      return json({ uid, src: ownKey ? 'own' : 'env', model, max_tokens: 65535, tools: true,
+        status, first_byte_ms: firstByteMs, total_ms: Date.now() - st, err, body: bodyTxt }, 200, request, env);
+    }
+
+    // 原始响应探针：参数化 stream / max_tokens / tools，看清上游到底吐了什么
+    if (q === 'raw') {
+      const uid = String(u.searchParams.get('uid') || '');
+      const row = await env.DB.prepare('SELECT * FROM users WHERE id = ?').bind(uid).first();
+      if (!row) return json({ error: 'user not found' }, 404, request, env);
+      const key = row.ai_key ? await decryptSecret(env, row.ai_key) : String(env.AI_API_KEY || '');
+      const base = String(row.ai_base || env.AI_BASE_URL || '').replace(/\/+$/, '');
+      const model = String(row.ai_model || env.AI_MODEL || '');
+      const stream = u.searchParams.get('stream') !== '0';
+      const mt = Number(u.searchParams.get('mt') || 64) || 64;
+      const withTools = u.searchParams.get('tools') === '1';
+      // run=<runId> 时用那次真实运行的完整上下文重放，定位“为什么真实请求没内容”
+      const runRef = String(u.searchParams.get('run') || '');
+      let msgs = [{ role: 'user', content: 'ping' }];
+      let ctxInfo = 'simple';
+      if (runRef) {
+        const rr = await env.DB.prepare('SELECT state FROM agent_runs WHERE id = ?').bind(runRef).first();
+        if (rr && rr.state) {
+          try {
+            const stj = JSON.parse(rr.state);
+            const arr = Array.isArray(stj.messages) ? stj.messages : [];
+            if (arr.length) {
+              // 原样保留 content（可能是数组/多模态结构），否则重放出来的请求和真实请求不是一回事
+              msgs = arr.map((m) => {
+                const o = { role: m.role, content: m.content };
+                if (m.tool_calls) o.tool_calls = m.tool_calls;
+                if (m.tool_call_id) o.tool_call_id = m.tool_call_id;
+                return o;
+              });
+              const detail = arr.map((m, i) => {
+                const c = m.content;
+                const t = Array.isArray(c) ? 'arr' + c.length : (c === null ? 'null' : typeof c);
+                const len = typeof c === 'string' ? c.length : -1;
+                return i + ':' + m.role + '=' + t + '/' + len;
+              }).join(' ');
+              ctxInfo = 'run:' + arr.length + ' msgs | ' + detail;
+            }
+          } catch (e) { ctxInfo = 'parse_error'; }
+        }
+      }
+      if (u.searchParams.get('sanitize') === '1') {
+        msgs = msgs
+          .filter((m) => !(m.role === 'assistant' && !String(m.content || '').trim()))
+          .map((m) => (String(m.content || '').trim() ? m : { ...m, content: m.role === 'tool' ? '(空)' : '' }));
+      }
+      const body = {
+        model,
+        messages: msgs,
+        stream,
+        max_tokens: mt,
+      };
+      if (withTools) {
+        body.tools = [{ type: 'function', function: { name: 'noop', description: 'noop', parameters: { type: 'object', properties: {} } } }];
+        body.tool_choice = 'auto';
+      }
+      const extraRaw = String(u.searchParams.get('extra') || '');
+      if (extraRaw) {
+        try { Object.assign(body, JSON.parse(extraRaw)); } catch (e) { /* 忽略非法 JSON */ }
+      }
+      const proto = String(u.searchParams.get('proto') || '');
+      const st = Date.now();
+      let status = 0, ctype = '', bytes = 0, text = '', err = '', done = false;
+      try {
+        // proto=anthropic：走 AMD 原生支持的 Anthropic 协议，思考内容以 thinking block 形式返回
+        const isAnth = proto === 'anthropic';
+        const anthBody = {
+          model,
+          max_tokens: mt,
+          messages: [{ role: 'user', content: '用一句话说明 AMD ROCm 是什么' }],
+          thinking: { type: 'enabled', budget_tokens: Math.max(1024, Math.floor(mt / 2)) },
+        };
+        if (u.searchParams.get('tools') === '1') {
+          anthBody.tools = [{ name: 'noop', description: 'noop', input_schema: { type: 'object', properties: {} } }];
+          anthBody.tool_choice = { type: 'auto' };
+        }
+        const res = await fetch(base + (isAnth ? '/messages' : '/chat/completions'), {
+          method: 'POST',
+          headers: isAnth
+            ? { 'Content-Type': 'application/json', 'x-api-key': key, 'anthropic-version': '2023-06-01' }
+            : { 'Content-Type': 'application/json', Authorization: 'Bearer ' + key },
+          body: JSON.stringify(isAnth ? anthBody : body),
+          signal: AbortSignal.timeout(isAnth ? 45000 : 20000),
+        });
+        status = res.status;
+        ctype = String(res.headers.get('content-type') || '');
+        const reader = res.body.getReader();
+        const dec = new TextDecoder();
+        const deadline = Date.now() + (proto === 'anthropic' ? 40000 : 12000);
+        while (Date.now() < deadline && text.length < 9000) {
+          const race = await Promise.race([
+            reader.read(),
+            new Promise((r) => setTimeout(() => r({ timeout: true }), Math.max(1, deadline - Date.now()))),
+          ]);
+          if (race && race.timeout) { err = 'read_timeout'; break; }
+          if (race.done) { done = true; break; }
+          bytes += race.value.length;
+          text += dec.decode(race.value, { stream: true });
+        }
+        try { await reader.cancel(); } catch (e) {}
+      } catch (e) { err = String((e && (e.name + ': ' + e.message)) || e); }
+      return json({
+        status, content_type: ctype, stream, max_tokens: mt, tools: withTools, ctx: ctxInfo,
+        bytes_read: bytes, body_ended: done, ms: Date.now() - st, err,
+        has_sse: text.indexOf('data:') !== -1,
+        reason_chars: (() => { let n = 0, m2; const re = /"reasoning_content"\s*:\s*"((?:[^"\\]|\\.)*)"/g; while ((m2 = re.exec(text))) n += m2[1].length; return n; })(),
+        content_chars: (() => { let n = 0, m2; const re = /"content"\s*:\s*"((?:[^"\\]|\\.)*)"/g; while ((m2 = re.exec(text))) n += m2[1].length; return n; })(),
+        usage_reasoning: (() => { const m2 = [...text.matchAll(/"reasoning_tokens"\s*:\s*(\d+)/g)]; return m2.length ? Number(m2[m2.length - 1][1]) : null; })(),
+        usage_completion: (() => { const m2 = [...text.matchAll(/"completion_tokens"\s*:\s*(\d+)/g)]; return m2.length ? Number(m2[m2.length - 1][1]) : null; })(),
+        tail: text.slice(-500),
+        sample: text.slice(0, 1500),
+      }, 200, request, env);
+    }
+
+    // 造一个最小 run 并直接触发 AgentWorkflow，用来验证 Workflow 是否会正常收尾
+    if (q === 'newrun') {
+      const uid = String(u.searchParams.get('uid') || '');
+      const agentMode = u.searchParams.get('agent') === '1';
+      const runId = crypto.randomUUID();
+      const sessionId = 's_dbg_' + runId.slice(0, 8);
+      const now = Date.now();
+      const owner = 'dbgowner-' + now;
+      const st = {
+        v: 1, runId, sessionId, model: '', searchEnabled: false, agentMode, uid,
+        dbgProbe: u.searchParams.get('dbgProbe') === '1',
+        messages: [
+          { role: 'system', content: u.searchParams.get('sys') || '你是测试助手。只回复两个字：你好' },
+          { role: 'user', content: u.searchParams.get('prompt') || '你好' },
+        ],
+        acc: '', rAcc: '', tCalls: [], timeline: [],
+      };
+      await env.DB.prepare(`INSERT INTO agent_runs (id, session_id, status, state, wake_at, created_at, updated_at, owner, user_id)
+        VALUES (?, ?, 'queued', ?, NULL, ?, ?, ?, ?)`)
+        .bind(runId, sessionId, JSON.stringify(st), now, now, owner, uid || null).run();
+      const wf = await env.AGENT_WORKFLOW.create({ params: { runId, owner } });
+      return json({ runId, sessionId, owner, wf_id: String((wf && wf.id) || '') }, 200, request, env);
+    }
+
+    if (q === 'dbinfo') {
+      const out = {};
+      try {
+        const cols = await env.DB.prepare('PRAGMA table_info(messages)').all();
+        out.message_cols = (cols.results || []).map((c) => c.name);
+      } catch (e) { out.message_cols = 'ERR:' + String(e.message); }
+      try { out.storage_stats = await env.DB.prepare('SELECT * FROM storage_stats WHERE id = 1').first(); }
+      catch (e) { out.storage_stats = 'ERR:' + String(e.message); }
+      try { const c = await env.DB.prepare('SELECT COUNT(*) AS n FROM messages').first(); out.messages = c && c.n; }
+      catch (e) { out.messages = 'ERR:' + String(e.message); }
+      try { const c = await env.DB.prepare('SELECT COUNT(*) AS n FROM agent_events').first(); out.events = c && c.n; }
+      catch (e) { out.events = 'ERR:' + String(e.message); }
+      try { const c = await env.DB.prepare('SELECT COUNT(*) AS n FROM agent_runs').first(); out.runs = c && c.n; }
+      catch (e) { out.runs = 'ERR:' + String(e.message); }
+      try {
+        const r = await env.DB.prepare('SELECT id, session_id, role, length(content) AS clen, run_id, agent_mode FROM messages ORDER BY id DESC LIMIT 5').all();
+        out.last_messages = r.results || [];
+      } catch (e) { out.last_messages = 'ERR:' + String(e.message); }
+      return json(out, 200, request, env);
+    }
+
+    // 写入探针：确认真实错误信息（D1 配额/只读/锁）
+    if (q === 'wtest') {
+      const out = {};
+      const t = Date.now();
+      try {
+        await env.DB.prepare('INSERT OR REPLACE INTO agent_events (run_id, seq, data, created_at) VALUES (?, ?, ?, ?)')
+          .bind('__dbg_probe__', 1, '{}', t).run();
+        out.event_insert = 'ok';
+      } catch (e) { out.event_insert = String((e && (e.name + ': ' + e.message)) || e); }
+      const sess = String(u.searchParams.get('session') || '');
+      if (sess) {
+        try {
+          const ins = await env.DB.prepare("INSERT INTO messages (session_id, role, content, reasoning_content, tool_calls, image_data, created_at, size_bytes, agent_mode, run_id) VALUES (?, 'assistant', 'dbg', '', '[]', NULL, ?, 3, 0, NULL)")
+            .bind(sess, t).run();
+          out.message_insert = 'ok';
+          const nid = ins && ins.meta ? ins.meta.last_row_id : 0;
+          try { await env.DB.prepare('DELETE FROM messages WHERE id = ?').bind(nid).run(); } catch (e) {}
+        } catch (e) { out.message_insert = String((e && (e.name + ': ' + e.message)) || e); }
+        try {
+          const r = await env.DB.prepare('SELECT id FROM sessions WHERE id = ?').bind(sess).first();
+          out.session_exists = !!r;
+        } catch (e) { out.session_exists = 'ERR:' + String(e.message); }
+      }
+      try {
+        await env.DB.prepare('UPDATE storage_stats SET total_bytes = total_bytes + 0 WHERE id = 1').run();
+        out.stats_update = 'ok';
+      } catch (e) { out.stats_update = String((e && (e.name + ': ' + e.message)) || e); }
+      return json(out, 200, request, env);
+    }
+
+    // 备份并清空某用户的 BYOK 配置（回落平台 key），返回完整备份以便随时还原
+    if (q === 'clearb') {
+      const uid = String(u.searchParams.get('uid') || '');
+      const row = await env.DB.prepare('SELECT * FROM users WHERE id = ?').bind(uid).first();
+      if (!row) return json({ error: 'user not found', uid }, 404, request, env);
+      const backup = {
+        id: row.id, username: row.username, ai_base: row.ai_base, ai_model: row.ai_model,
+        ai_key: row.ai_key, ib_key: row.ib_key, ib_machine: row.ib_machine,
+      };
+      const r = await env.DB.prepare('UPDATE users SET ai_base = NULL, ai_model = NULL, ai_key = NULL WHERE id = ?').bind(uid).run();
+      const after = await env.DB.prepare('SELECT ai_base, ai_model, length(ai_key) AS klen FROM users WHERE id = ?').bind(uid).first();
+      return json({ uid, changed: Number((r.meta && (r.meta.changes || r.meta.changed_rows)) || 0), after, backup }, 200, request, env);
+    }
+
+    // 用平台 key 试指定模型是否可用
+    if (q === 'userproto') {
+      const uid = String(u.searchParams.get('uid') || '');
+      const setTo = String(u.searchParams.get('set') || '');
+      if (!uid) return json({ error: 'uid required' }, 400, request, env);
+      if (setTo) {
+        await env.DB.prepare('UPDATE users SET ai_proto = ? WHERE id = ?').bind(normalizeProto(setTo), uid).run();
+      }
+      const row = await env.DB.prepare('SELECT ai_proto FROM users WHERE id = ?').bind(uid).first();
+      return json({ uid, ai_proto: String((row && row.ai_proto) || ''), effective: String((row && row.ai_proto) || '') ? normalizeProto(row.ai_proto) : await platformProto(env) }, 200, request, env);
+    }
+
+    if (q === 'platformproto') {
+      const setTo = String(u.searchParams.get('set') || '');
+      if (setTo) await setSetting(env, 'platform_ai_proto', normalizeProto(setTo));
+      const saved = await getSetting(env, 'platform_ai_proto', '');
+      return json({
+        saved, source: saved ? 'db' : 'env',
+        env_value: String(env.PLATFORM_AI_PROTO || ''),
+        effective: await platformProto(env),
+      }, 200, request, env);
+    }
+
+    if (q === 'migrate') {
+      // 触发一次建表/加列迁移（SQLite 的 ADD COLUMN 没有 IF NOT EXISTS，靠吞异常实现幂等）
+      try { await ensureUserSchema(env); } catch (e) { return json({ error: String((e && e.message) || e) }, 500, request, env); }
+      const cols = await env.DB.prepare('PRAGMA table_info(users)').all();
+      return json({ ok: true, columns: (cols.results || []).map((c) => c.name) }, 200, request, env);
+    }
+
+    if (q === 'models') {
+      const uid = String(u.searchParams.get('uid') || '');
+      const row = await env.DB.prepare('SELECT * FROM users WHERE id = ?').bind(uid).first();
+      if (!row) return json({ error: 'user not found' }, 404, request, env);
+      const key = row.ai_key ? await decryptSecret(env, row.ai_key) : String(env.AI_API_KEY || '');
+      const base = String(row.ai_base || env.AI_BASE_URL || '').replace(/\/+$/, '');
+      let status = 0, out = '';
+      try {
+        const res = await fetch(base + '/models', { headers: { Authorization: 'Bearer ' + key }, signal: AbortSignal.timeout(15000) });
+        status = res.status;
+        const t = await res.text();
+        let ids = [];
+        try {
+          const j = JSON.parse(t);
+          ids = (j.data || j.models || []).map((m) => m.id || m.name || '').filter(Boolean);
+        } catch (e) { out = t.slice(0, 500); }
+        return json({ status, count: ids.length, ids, raw: out }, 200, request, env);
+      } catch (e) {
+        return json({ status, error: String((e && e.message) || e) }, 200, request, env);
+      }
+    }
+
+    if (q === 'trymodel') {
+      const m = String(u.searchParams.get('m') || '');
+      const key = String(env.AI_API_KEY || '');
+      const base = String(env.AI_BASE_URL || '').replace(/\/+$/, '');
+      const st = Date.now();
+      let status = 0, body = '', err = '';
+      try {
+        const res = await fetch(base + '/chat/completions', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + key },
+          body: JSON.stringify({ model: m, messages: [{ role: 'user', content: 'ping' }], max_tokens: 16, stream: false }),
+          signal: AbortSignal.timeout(25000),
+        });
+        status = res.status;
+        body = (await res.text()).slice(0, 260);
+      } catch (e) { err = String((e && (e.name + ': ' + e.message)) || e); }
+      return json({ model: m, status, ms: Date.now() - st, err, body }, 200, request, env);
+    }
+
+    // 维护：把卡死的运行态 run 标成 error，让前端停止无限等待
+    if (q === 'fixrun') {
+      const id = String(u.searchParams.get('id') || '');
+      const r = await env.DB.prepare(
+        "UPDATE agent_runs SET status = 'error', updated_at = ? WHERE id = ? AND status IN ('waiting','running')"
+      ).bind(Date.now(), id).run();
+      return json({ id, changed: Number((r.meta && (r.meta.changes || r.meta.changed_rows)) || 0) }, 200, request, env);
+    }
+
+    // 用同一把用户 key 试几个候选端点，判断是“key 失效”还是“路径填错”
+    if (q === 'discover') {
+      const uid = String(u.searchParams.get('uid') || '');
+      const row = await env.DB.prepare('SELECT * FROM users WHERE id = ?').bind(uid).first();
+      if (!row) return json({ error: 'user not found', uid }, 404, request, env);
+      const key = row.ai_key ? await decryptSecret(env, row.ai_key) : '';
+      if (!key) return json({ error: 'no own key' }, 400, request, env);
+      const model = String(row.ai_model || 'DeepSeek-V4.1-Flash');
+      const cands = [
+        ['https://developer.amd.com.cn/radeon/api/v1/models', 'GET', null],
+        ['https://developer.amd.com.cn/radeon/v1/chat/completions', 'POST', model],
+        ['https://developer.amd.com.cn/api/v1/chat/completions', 'POST', model],
+        ['https://developer.amd.com.cn/v1/chat/completions', 'POST', model],
+        [String(row.ai_base || '').replace(/\/+$/, '') + '/models', 'GET', null],
+      ];
+      const out = [];
+      for (const [url, method, m] of cands) {
+        if (!url.startsWith('https://developer.amd.com.cn/')) continue;
+        const st = Date.now();
+        let status = 0, body = '', err = '';
+        try {
+          const res = await fetch(url, {
+            method,
+            headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + key },
+            body: method === 'POST' ? JSON.stringify({ model: m, messages: [{ role: 'user', content: 'ping' }], max_tokens: 8 }) : undefined,
+            signal: AbortSignal.timeout(15000),
+          });
+          status = res.status;
+          body = (await res.text()).slice(0, 220);
+        } catch (e) { err = String((e && e.message) || e); }
+        out.push({ url, method, status, ms: Date.now() - st, err, body });
+      }
+      return json({ uid, key_tail: key.slice(-4), key_len: key.length, results: out }, 200, request, env);
+    }
+
+    return json({ error: 'unknown q', q, supported: ['ping', 'users', 'runs', 'env', 'probe', 'keychk', 'discover'] }, 400, request, env);
+  } catch (e) {
+    return json({ error: String((e && e.message) || e), ms: Date.now() - t0 }, 500, request, env);
+  }
 }

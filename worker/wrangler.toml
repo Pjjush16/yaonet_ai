@@ -1,0 +1,29 @@
+name = "ai"
+main = "index.js"
+compatibility_date = "2026-11-21"
+
+[observability]
+enabled = true
+
+[vars]
+AI_BASE_URL = "https://integrate.api.nvidia.com/v1"
+AI_MODEL = "nvidia/nemotron-3.5-super-vl-120b-a12b"
+RESUME_BASE_URL = "https://ai.yaonet.de5.net"
+LOGIN_USERNAME = "yaoyao"
+AI_PROTO = "openai"
+PLATFORM_AI_PROTO = "openai"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "ai-db"
+database_id = "8bdfd6be-914b-4786-99a6-2d2736463f83"
+
+[[workflows]]
+name = "agent-wait"
+binding = "WAIT_WORKFLOW"
+class_name = "WaitWorkflow"
+
+[[workflows]]
+name = "agent-run"
+binding = "AGENT_WORKFLOW"
+class_name = "AgentWorkflow"

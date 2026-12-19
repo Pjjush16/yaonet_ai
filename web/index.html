@@ -2256,6 +2256,14 @@ async function openAccountPanel(opts) {
     <input id="accAiKey" type="password" placeholder="${me.byok ? '已设置，留空则不修改' : 'sk-…'}" style="${panelInput}">
     <input id="accAiBase" placeholder="Base URL（可选，如 https://api.openai.com/v1）" value="${me.ai && me.ai.base || ''}" style="${panelInput}">
     <input id="accAiModel" placeholder="模型名（可选）" value="${me.ai && me.ai.model || ''}" style="${panelInput}">
+    <label style="display:block;font-size:11.5px;color:var(--muted);margin:2px 0 5px">上游协议</label>
+    <select id="accAiProto" style="${panelInput}">
+      <option value="openai">OpenAI 兼容 · /v1/chat/completions</option>
+      <option value="anthropic">Anthropic · /v1/messages（含思维链）</option>
+    </select>
+    <div style="font-size:11px;color:var(--muted);margin:-6px 0 10px;line-height:1.6">
+      需与上游服务实际支持的协议一致，否则请求会被直接拒绝。
+    </div>
     <div style="display:flex;gap:8px;margin-bottom:18px">
       <button id="accSaveKey" style="${panelBtnMain}">保存</button>
       ${me.byok ? '<button id="accClearKey" style="' + panelBtn + '">清除</button>' : ''}
@@ -2285,13 +2293,14 @@ async function openAccountPanel(opts) {
 
     ${isAdmin ? '<button id="openAdmin" style="width:100%;' + panelBtn + '">管理员设置</button>' : ''}
   `);
+  if ($('accAiProto')) $('accAiProto').value = (me.ai && me.ai.proto) === 'anthropic' ? 'anthropic' : 'openai';
   $('accSaveKey').onclick = async () => {
     const body = {};
     const k = $('accAiKey').value.trim();
     if (k) body.ai_key = k;
     body.ai_base = $('accAiBase').value.trim();
     body.ai_model = $('accAiModel').value.trim();
-    if (!k && !body.ai_base && !body.ai_model) return;
+    body.ai_proto = $('accAiProto') && $('accAiProto').value === 'anthropic' ? 'anthropic' : 'openai';
     const r = await api('/api/me/keys', { method: 'POST', body: JSON.stringify(body) });
     if (r.ok) openAccountPanel({ silent: true }); else alert((await r.json()).error || '保存失败');
   };
@@ -2351,6 +2360,22 @@ async function openAdminPanel(opts) {
       </div>
     </div>`).join('');
 
+  const proto = s.platform_ai_proto === 'anthropic' ? 'anthropic' : 'openai';
+  const PROTO_LABEL = {
+    openai: ['OpenAI 兼容', '/v1/chat/completions'],
+    anthropic: ['Anthropic', '/v1/messages'],
+  };
+  const protoCards = Object.keys(PROTO_LABEL).map((k) => `
+    <div data-proto="${k}" style="display:flex;gap:10px;align-items:flex-start;padding:11px 12px;border:1px solid ${k === proto ? 'var(--accent)' : 'var(--border)'};border-radius:11px;margin-bottom:8px;cursor:pointer;background:${k === proto ? 'color-mix(in srgb, var(--accent) 8%, transparent)' : 'transparent'}">
+      <div style="width:16px;height:16px;border-radius:50%;border:2px solid ${k === proto ? 'var(--accent)' : 'var(--border)'};margin-top:1px;flex:none;display:flex;align-items:center;justify-content:center">
+        ${k === proto ? '<div style="width:8px;height:8px;border-radius:50%;background:var(--accent)"></div>' : ''}
+      </div>
+      <div>
+        <div style="font-size:14px;font-weight:600">${PROTO_LABEL[k][0]}</div>
+        <div style="font-size:12px;color:var(--muted);margin-top:2px">${PROTO_LABEL[k][1]}</div>
+      </div>
+    </div>`).join('');
+
   const pendingHtml = pend.length ? pend.map((x) => `
     <div style="display:flex;align-items:center;gap:8px;padding:9px 0;border-bottom:1px solid var(--border)">
       <div style="flex:1;font-size:14px">${x.username}</div>
@@ -2386,6 +2411,12 @@ async function openAdminPanel(opts) {
 
     <div style="font-size:13px;font-weight:600;margin-bottom:8px">注册方式</div>
     ${modeCards}
+
+    <div style="font-size:13px;font-weight:600;margin:18px 0 4px">平台模型协议</div>
+    <div style="font-size:11.5px;color:var(--muted);margin-bottom:9px;line-height:1.6">
+      平台自有密钥使用的请求协议。用户自带密钥时以其账户设置为准。当前生效来源：${s.proto_source === 'db' ? '后台设置' : '环境变量'}
+    </div>
+    ${protoCards}
 
     <div style="font-size:13px;font-weight:600;margin:18px 0 8px">待审核（${pend.length}）</div>
     ${pendingHtml}
@@ -2436,6 +2467,12 @@ async function openAdminPanel(opts) {
     if (el) el.textContent = note;
   };
 
+  panelBody.querySelectorAll('[data-proto]').forEach((el) => {
+    el.onclick = async () => {
+      const r = await api('/api/admin/settings', { method: 'POST', body: JSON.stringify({ platform_ai_proto: el.dataset.proto }) });
+      if (r.ok) openAdminPanel({ silent: true }); else alert((await r.json()).error || '保存失败');
+    };
+  });
   panelBody.querySelectorAll('[data-mode]').forEach((el) => {
     el.onclick = async () => {
       await api('/api/admin/settings', { method: 'POST', body: JSON.stringify({ reg_mode: el.dataset.mode }) });

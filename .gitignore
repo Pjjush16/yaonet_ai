@@ -5,3 +5,7 @@ node_modules/
 *.log
 .DS_Store
 *.prev-*
+
+# 本地改动备份
+worker/*.bak
+worker/*.bak-*
