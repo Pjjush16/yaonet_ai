@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -27,11 +28,11 @@ type askReq struct {
 }
 
 type App struct {
-	mu       sync.Mutex
-	cfg      *Config
-	scr      *Screen
-	sess     *Session
-	cwd      string
+	mu   sync.Mutex
+	cfg  *Config
+	scr  *Screen
+	sess *Session
+	cwd  string
 
 	input    []rune
 	cursor   int
@@ -182,7 +183,7 @@ func (a *App) send(text string) {
 	go a.runAgent(msgs, sess)
 }
 
-func (a *App) sysPrompt() string {
+func sysPromptFor(cwd string) string {
 	return fmt.Sprintf("你是 YAONET CLI，运行在用户的 %s 机器上，工作目录是 %s。\n"+
 		"你可以通过工具直接读写这台电脑上的文件、执行命令，工具在本地跑，结果会回到你这里。\n"+
 		"工作方式：\n"+
@@ -192,8 +193,10 @@ func (a *App) sysPrompt() string {
 		"- 一次做一件事，做完用一两句话说明改了什么、结果如何。\n"+
 		"- 不确定就先查，不要编造文件路径或命令输出。\n"+
 		"回答用中文，简洁直接，不要客套。",
-		runtime.GOOS, a.cwd)
+		runtime.GOOS, cwd)
 }
+
+func (a *App) sysPrompt() string { return sysPromptFor(a.cwd) }
 
 func (a *App) runAgent(msgs []Msg, sess *Session) {
 	defer func() {
@@ -922,6 +925,11 @@ func main() {
 	args := os.Args[1:]
 	cfg := loadConfig()
 
+	tui := false
+	port := 0
+	host := "127.0.0.1"
+	open := true
+
 	for i := 0; i < len(args); i++ {
 		switch args[i] {
 		case "--version", "-v":
@@ -950,13 +958,37 @@ func main() {
 				_ = cfg.save()
 			}
 			i++
+		case "--tui":
+			tui = true
+		case "--port":
+			if i+1 < len(args) {
+				if n, err := strconv.Atoi(args[i+1]); err == nil {
+					port = n
+				}
+			}
+			i++
+		case "--host":
+			if i+1 < len(args) {
+				host = args[i+1]
+			}
+			i++
+		case "--no-open":
+			open = false
 		case "--yolo":
 			cfg.PermLevel = 2
 			_ = cfg.save()
 		case "--help", "-h":
-			fmt.Println("用法：yaonet [login|logout] [--model 名字] [--yolo] [-v]\n  login   扫码授权这台设备\n  logout  清除本地令牌\n  直接运行进入对话界面")
+			fmt.Println("用法：yaonet [--tui] [login|logout] [--port 端口] [--host 地址] [--no-open] [-v]\n  直接运行   启动浏览器控制台，并自动打开页面\n  --tui      不开浏览器，用终端界面\n  --host 0.0.0.0  允许同一 Wi-Fi 下的手机访问\n  login      扫码授权这台设备\n  logout     清除本地令牌")
 			return
 		}
+	}
+
+	if !tui {
+		if err := startWeb(cfg, port, host, open); err != nil {
+			fmt.Fprintln(os.Stderr, "\x1b[38;5;203m"+err.Error()+"\x1b[0m")
+			os.Exit(1)
+		}
+		return
 	}
 
 	if isDemo() {

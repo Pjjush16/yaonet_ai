@@ -41,7 +41,7 @@ jobs:
           ext=""
           if [ "$GOOS" = "windows" ]; then ext=".exe"; fi
           name="yaonet-$GOOS-$GOARCH$ext"
-          go build -trimpath -ldflags "-s -w -X main.version=${{ github.ref_type == 'tag' && github.ref_name || 'v1.0.0' }}" -o "$name" .
+          go build -trimpath -ldflags "-s -w -X main.version=${{ github.ref_type == 'tag' && github.ref_name || 'v1.1.0' }}" -o "$name" .
           ls -lh "$name"
       - uses: actions/upload-artifact@v4
         with:
@@ -63,8 +63,8 @@ jobs:
       - uses: softprops/action-gh-release@v2
         with:
           # 手动触发时没有 tag，Releases 必须落在某个 tag 上，这里固定用 v1.0.0
-          tag_name: ${{ github.ref_type == 'tag' && github.ref_name || 'v1.0.0' }}
-          name: ${{ github.ref_type == 'tag' && github.ref_name || 'v1.0.0' }}
+          tag_name: ${{ github.ref_type == 'tag' && github.ref_name || 'v1.1.0' }}
+          name: ${{ github.ref_type == 'tag' && github.ref_name || 'v1.1.0' }}
           target_commitish: ${{ github.sha }}
           overwrite_files: true
           files: |

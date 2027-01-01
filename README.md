@@ -394,23 +394,40 @@ cd web && wrangler pages deploy . --project-name yaoai --branch main
 
 ---
 
-## 终端客户端（`cli/`）
+## 本地客户端（`cli/`）
 
-`cli/` 是一个本机运行的命令行客户端：模型在云端决策，**文件和命令在你自己机器上执行**，不在服务端跑。
+`cli/` 是一个本机运行的程序：模型在云端决策，**文件和命令在你自己机器上执行**，不在服务端跑。它有两种界面，默认是浏览器控制台。
+
+### 浏览器控制台（默认）
 
 ```bash
-yaonet            # 对话界面（首次自动扫码授权）
-yaonet login      # 只做登录
-yaonet logout     # 清除本地令牌
-yaonet --model X  # 临时换模型
-yaonet --yolo     # 全放行启动
+yaonet                 # 起本机服务并打开控制台（首次自动扫码授权）
+yaonet --port 50000    # 指定端口（默认 49374，Windows 28894，占用会自动往后试）
+yaonet --host 0.0.0.0  # 让局域网或手机访问
+yaonet --no-open       # 只起服务，不自动开浏览器
+yaonet --tui           # 回到终端界面
+yaonet logout          # 清除本地令牌
+```
+
+启动后终端会打印一个带 `?k=` 的一次性配对链接和二维码。浏览器打开该链接后，服务端把 `k` 换成 HttpOnly cookie（`yc`），之后刷新页面不用再带 `k`；没有 cookie 直接访问只会看到 401 门页，所以同局域网的别人进不来。
+
+令牌只存在本机进程内存里，不下发浏览器；页面只和 `127.0.0.1` 同源通信，由本机服务代理上游请求，不需要给 Worker 配 CORS。
+
+界面上有的东西：会话列表与本地历史、流式输出、思考过程折叠、工具调用卡（展开看输入输出）、三档权限切换、执行前的确认弹窗（允许／本会话不再问／拒绝）、停止按钮（直接掐掉上游请求）。会话存在 `~/.yaonet/sessions/`，重启后还在。
+
+### 终端界面（`--tui`）
+
+```bash
+yaonet --tui           # 对话界面（首次自动扫码授权）
+yaonet --model X       # 临时换模型
+yaonet --yolo          # 全放行启动
 ```
 
 首次运行终端里画二维码，手机扫一下、在授权页点确认，这台机器就登录了；令牌存在 `~/.yaonet/cli.json`，30 天有效。
 
 权限分三档，界面里 `Ctrl+P` 随时切：**严格**（每步都问）／**危险才问**（默认，读和搜索自动、写和命令要问）／**全放行**。执行前会原样显示命令，`y` 允许、`n` 拒绝、`a` 本会话内该工具不再问。
 
-内置工具：`read_file` `write_file` `edit_file` `list_dir` `glob` `grep` `run_shell`，全部本机执行，`run_shell` 单条超时 120 秒。
+内置工具（两种界面通用）：`read_file` `write_file` `edit_file` `list_dir` `glob` `grep` `run_shell`，全部本机执行，`run_shell` 单条超时 120 秒。
 
 打 tag 或手动触发 `build-client` 会在 Actions 里编出四个产物：Linux amd64/arm64、Windows amd64/arm64，都是单文件免运行时。
 

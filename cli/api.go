@@ -3,6 +3,7 @@ package main
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -232,6 +233,8 @@ type Session struct {
 
 func sessionsDir() string { return filepath.Join(configDir(), "sessions") }
 
+func sessionsPath(id string) string { return filepath.Join(sessionsDir(), id+".json") }
+
 func saveSession(s *Session) {
 	_ = os.MkdirAll(sessionsDir(), 0o700)
 	b, _ := json.Marshal(s)
@@ -279,6 +282,11 @@ func listSessions() []*Session {
 
 // chatStream 发起一轮模型调用，回调增量文本
 func (c *Config) chatStream(msgs []Msg, tools []ToolDef, model string, onDelta, onReason func(string)) (string, string, []ToolCall, error) {
+	return c.chatStreamCtx(context.Background(), msgs, tools, model, onDelta, onReason)
+}
+
+// chatStreamCtx 带 context：浏览器端点“停止”时能立刻掐掉上游请求
+func (c *Config) chatStreamCtx(ctx context.Context, msgs []Msg, tools []ToolDef, model string, onDelta, onReason func(string)) (string, string, []ToolCall, error) {
 	clean := make([]map[string]any, 0, len(msgs))
 	for _, m := range msgs {
 		o := map[string]any{"role": m.Role, "content": m.Content}
@@ -298,6 +306,7 @@ func (c *Config) chatStream(msgs []Msg, tools []ToolDef, model string, onDelta, 
 	if err != nil {
 		return "", "", nil, err
 	}
+	req = req.WithContext(ctx)
 	resp, err := httpClient.Do(req)
 	if err != nil {
 		return "", "", nil, fmt.Errorf("连不上服务器：%v", err)

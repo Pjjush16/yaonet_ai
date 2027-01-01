@@ -1,0 +1,94 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="color-scheme" content="dark">
+<title>YAONET</title>
+<link rel="stylesheet" href="/app.css">
+</head>
+<body>
+
+<!-- 启动中 -->
+<div id="boot" class="boot">
+  <div class="boot-mark">YAONET</div>
+  <div class="boot-bar"><i></i></div>
+</div>
+
+<!-- 配对 -->
+<div id="pair" class="pair hidden">
+  <div class="pair-card">
+    <div class="brand"><span class="brand-dot"></span>YAONET<span class="brand-sub">授权这台设备</span></div>
+    <p class="pair-lead">用手机扫下面的码，在打开的页面点「确认授权」。授权后这个浏览器就接管这台机器。</p>
+    <div class="qr-box"><img id="qr" alt="授权二维码"></div>
+    <div class="pair-code"><span class="dim">设备码</span> <b id="code">—</b></div>
+    <a id="pair-link" class="pair-link" target="_blank" rel="noreferrer">扫码不了？打开这个链接</a>
+    <div class="pair-state" id="pair-state">等待授权…</div>
+    <button class="ghost" id="pair-restart" type="button">重新生成</button>
+  </div>
+</div>
+
+<!-- 主界面 -->
+<div id="app" class="app hidden">
+  <aside class="side">
+    <div class="side-head">
+      <div class="brand small"><span class="brand-dot"></span>YAONET</div>
+      <button class="icon-btn" id="side-toggle" title="收起侧栏" type="button">‹</button>
+    </div>
+    <button class="new-chat" id="new-chat" type="button"><span class="plus">＋</span>新会话</button>
+    <nav class="chats" id="chats"></nav>
+    <div class="side-foot">
+      <div class="who"><span class="avatar" id="avatar">Y</span><div><b id="who-name">—</b><span id="who-host">—</span></div></div>
+      <button class="ghost tiny" id="logout" type="button">退出</button>
+    </div>
+  </aside>
+
+  <main class="main">
+    <header class="top">
+      <button class="icon-btn only-mobile" id="side-open" type="button">☰</button>
+      <div class="loc" title="工作目录">
+        <span class="loc-host" id="loc-host">本机</span>
+        <span class="loc-sep">/</span>
+        <span class="loc-path" id="loc-path">—</span>
+      </div>
+      <div class="top-right">
+        <div class="perm" id="perm" role="group" aria-label="权限档">
+          <button data-level="0" type="button">严格</button>
+          <button data-level="1" type="button">危险才问</button>
+          <button data-level="2" type="button">全放行</button>
+        </div>
+        <button class="ghost tiny" id="btn-stop" type="button" hidden>停止</button>
+      </div>
+    </header>
+
+    <div class="stream" id="stream"></div>
+
+    <footer class="composer">
+      <div class="composer-box">
+        <textarea id="input" rows="1" placeholder="说点什么，或者让它动手改这台机器上的东西…"></textarea>
+        <div class="composer-row">
+          <span class="hint" id="hint">Enter 发送 · Shift+Enter 换行 · Esc 停止</span>
+          <button class="send" id="send" type="button">发送</button>
+        </div>
+      </div>
+    </footer>
+  </main>
+</div>
+
+<!-- 权限确认 -->
+<div id="perm-modal" class="modal hidden">
+  <div class="modal-card">
+    <div class="modal-title"><span class="warn-dot"></span>要在这台机器上执行操作</div>
+    <div class="modal-tool"><b id="perm-tool">—</b><span id="perm-summary">—</span></div>
+    <div class="modal-note">这是需要你点头的一步。允许之后它才会真的动手。</div>
+    <div class="modal-actions">
+      <button class="ghost" id="perm-deny" type="button">拒绝</button>
+      <button class="ghost" id="perm-always" type="button">这个工具以后都允许</button>
+      <button class="primary" id="perm-allow" type="button">允许</button>
+    </div>
+  </div>
+</div>
+
+<script src="/app.js"></script>
+</body>
+</html>
