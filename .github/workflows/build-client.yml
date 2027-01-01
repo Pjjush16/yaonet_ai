@@ -21,6 +21,9 @@ jobs:
           - { goos: windows, goarch: arm64 }
     steps:
       - uses: actions/checkout@v4
+        with:
+          # 当前仓库是 SHA-256 对象格式，必须按分支/标签名 fetch，不能按裸 commit id
+          ref: ${{ github.ref_name }}
       - uses: actions/setup-go@v5
         with:
           go-version: "1.23"
