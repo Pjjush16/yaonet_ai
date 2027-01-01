@@ -391,3 +391,27 @@ cd web && wrangler pages deploy . --project-name yaoai --branch main
 ## License
 
 [AGPL-3.0](LICENSE) © 2026 yaoyao
+
+---
+
+## 终端客户端（`cli/`）
+
+`cli/` 是一个本机运行的命令行客户端：模型在云端决策，**文件和命令在你自己机器上执行**，不在服务端跑。
+
+```bash
+yaonet            # 对话界面（首次自动扫码授权）
+yaonet login      # 只做登录
+yaonet logout     # 清除本地令牌
+yaonet --model X  # 临时换模型
+yaonet --yolo     # 全放行启动
+```
+
+首次运行终端里画二维码，手机扫一下、在授权页点确认，这台机器就登录了；令牌存在 `~/.yaonet/cli.json`，30 天有效。
+
+权限分三档，界面里 `Ctrl+P` 随时切：**严格**（每步都问）／**危险才问**（默认，读和搜索自动、写和命令要问）／**全放行**。执行前会原样显示命令，`y` 允许、`n` 拒绝、`a` 本会话内该工具不再问。
+
+内置工具：`read_file` `write_file` `edit_file` `list_dir` `glob` `grep` `run_shell`，全部本机执行，`run_shell` 单条超时 120 秒。
+
+打 tag 或手动触发 `build-client` 会在 Actions 里编出四个产物：Linux amd64/arm64、Windows amd64/arm64，都是单文件免运行时。
+
+服务端为此新增了 `/api/cli/device`、`/api/cli/authorize`、`/api/cli/approve`、`/api/cli/poll`、`/api/cli/chat` 五个端点：前四个做设备授权，最后一个把客户端给的 tools 透传给模型，工具由客户端执行。

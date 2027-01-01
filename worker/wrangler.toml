@@ -2,6 +2,9 @@ name = "ai"
 main = "index.js"
 compatibility_date = "2026-11-21"
 
+[assets]
+directory = "../web"
+
 [observability]
 enabled = true
 
@@ -31,3 +34,13 @@ class_name = "WaitWorkflow"
 name = "agent-run"
 binding = "AGENT_WORKFLOW"
 class_name = "AgentWorkflow"
+
+# 统一登录 / 服务钩子走 one 这个 Worker，不补这条绑定线上会丢功能
+[[services]]
+binding = "ONE_PEER"
+service = "one"
+environment = "production"
+
+# SERVICE_HOOK_SECRET 等 7 个是 secret，不进仓库，部署前逐个写入：
+#   AI_API_KEY  AUTH_SECRET  DBG_TOKEN  DIAG_TOKEN  ONE_CLIENT_SECRET
+#   RESUME_TOKEN  SERVICE_HOOK_SECRET

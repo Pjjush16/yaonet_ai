@@ -1137,9 +1137,19 @@ export default {
         let canceledRuns = 0;
         try {
           await ensureAgentRunTable(env);
+          // 先记下要取消的是哪几个 run，改完状态再逐个把 Workflow 实例 terminate 掉。
+          let liveIds = [];
+          try {
+            const q = await env.DB.prepare("SELECT id FROM agent_runs WHERE session_id = ? AND status IN ('queued', 'waiting', 'running')")
+              .bind(sid).all();
+            liveIds = ((q && q.results) || []).map((x) => x.id);
+          } catch (e) {}
           const r = await env.DB.prepare(`UPDATE agent_runs SET status = 'canceled', updated_at = ?
             WHERE session_id = ? AND status IN ('queued', 'waiting', 'running')`).bind(Date.now(), sid).run();
           canceledRuns = Number((r.meta && (r.meta.changes || r.meta.changed_rows)) || 0);
+          for (const rid of liveIds) {
+            await wfTerminateRun(env, rid);
+          }
         } catch (e) {}
         // 兜底落库：Workflow 可能已经不在了（被回收、卡在长工具里），内容只留在 state 里。
         // 这里按 run 存一次，和 Workflow 自己收尾的那次互为覆盖（同 run 幂等）。
@@ -1197,6 +1207,13 @@ export default {
     // 流式 TTS 走内部独立校验，强制 scope='tts'，避免主站 JWT 直接用于 URL
     if (path === '/api/tts' && request.method === 'GET') return handleTTSStream(request, env);
     if (path === '/api/chat' && request.method === 'POST') return withAuth(request, env, (req, e, auth) => handleChat(req, e, auth, ctx));
+    // ===== YAONET CLI 客户端 =====
+    if (path === '/api/cli/device' && request.method === 'POST') return handleCliDevice(request, env);
+    if (path === '/api/cli/poll' && request.method === 'GET') return handleCliPoll(request, env);
+    if (path === '/api/cli/authorize' && request.method === 'GET') return handleCliAuthorizePage(request, env);
+    if (path === '/api/cli/approve' && request.method === 'POST') return withAuth(request, env, (req, e, auth) => handleCliApprove(req, e, auth));
+    if (path === '/api/cli/chat' && request.method === 'POST') return withAuth(request, env, (req, e, auth) => handleCliChat(req, e, auth));
+    if (path === '/api/cli/me' && request.method === 'GET') return withAuth(request, env, (req, e, auth) => handleCliMe(req, e, auth));
 
     // ==== 临时调试接口：仅本次排查期存在，口令由 secret DBG_TOKEN 提供，排查完即删除 ====
     if (path === '/api/_dbg') {
@@ -2005,6 +2022,40 @@ let lastAgentEventCleanupAt = 0;
 // 同一个 run 只允许一个实例在跑：agent_runs.owner 是实例租约。
 // updated_at 超过 RUN_LEASE_MS 没被心跳刷新，视为上一个实例已经死了，允许接管。
 const RUN_LEASE_MS = 180000;
+// 把 Workflow 实例 id 记进 agent_runs。以前只改 DB 状态、拿不到实例，
+// 取消以后后台还在跑，界面却显示已停。
+async function wfRemember(env, runId, inst) {
+  try {
+    const wid = String((inst && inst.id) || '');
+    if (!wid) return;
+    await env.DB.prepare('UPDATE agent_runs SET wf_id = ? WHERE id = ?').bind(wid, runId).run();
+  } catch (e) {}
+}
+
+// 真正掐断：按 run 找回实例调 terminate，失败不抛（实例可能已回收）。
+async function wfTerminateRun(env, runId) {
+  try {
+    if (!env.AGENT_WORKFLOW) return false;
+    const row = await env.DB.prepare('SELECT wf_id FROM agent_runs WHERE id = ?').bind(runId).first();
+    const wid = row && row.wf_id;
+    if (!wid) return false;
+    const inst = await env.AGENT_WORKFLOW.get(wid);
+    await inst.terminate();
+    return true;
+  } catch (e) {
+    return false;
+  }
+}
+
+// 回收僵尸：状态还挂着 running 但心跳早停的，判成 error。
+// 超过 3 分钟租约仍写 running 的行，界面会永远显示"还在执行"。
+async function reapStaleRuns(env) {
+  try {
+    await env.DB.prepare("UPDATE agent_runs SET status = 'error', updated_at = ? WHERE status = 'running' AND updated_at < ?")
+      .bind(Date.now(), Date.now() - 6e5).run();
+  } catch (e) {}
+}
+
 async function ensureAgentRunTable(env) {
   if (agentRunTableReady) return;
   await env.DB.prepare(`CREATE TABLE IF NOT EXISTS agent_runs (
@@ -2018,6 +2069,8 @@ async function ensureAgentRunTable(env) {
     owner TEXT
   )`).run();
   try { await env.DB.prepare('ALTER TABLE agent_runs ADD COLUMN owner TEXT').run(); } catch (e) {}
+  // 记录 Workflow 实例 id，取消任务时才拿得到实例去真正 terminate
+  try { await env.DB.prepare('ALTER TABLE agent_runs ADD COLUMN wf_id TEXT').run(); } catch (e) {}
   await env.DB.prepare(`CREATE TABLE IF NOT EXISTS agent_events (
     run_id TEXT NOT NULL,
     seq INTEGER NOT NULL,
@@ -2330,6 +2383,7 @@ async function handleAgentStatus(request, env, auth) {
   if (!(await assertRunOwner(env, runId, auth && auth.uid))) return json({ error: '无权查看' }, 403, request, env);
   try {
     await ensureAgentRunTable(env);
+    await reapStaleRuns(env);
     const row = await env.DB.prepare('SELECT id, session_id, status, wake_at, updated_at FROM agent_runs WHERE id = ?')
       .bind(runId).first();
     if (!row) return json({ error: 'not_found' }, 404, request, env);
@@ -2361,7 +2415,8 @@ async function handleAgentResume(request, env, ctx) {
   // 而且工具事件不落库、进度无法观测，等于把长任务塞回一个 30 秒的请求里。
   if (env.AGENT_WORKFLOW) {
     try {
-      await env.AGENT_WORKFLOW.create({ params: { runId, owner: leaseOwner } });
+      const __wfLease = await env.AGENT_WORKFLOW.create({ params: { runId, owner: leaseOwner } });
+      await wfRemember(env, runId, __wfLease);
       return json({ ok: true, run_id: runId, restarted: 'workflow' }, 200, request, env);
     } catch (e) {
       await finishRun(env, runId, 'error');
@@ -2576,7 +2631,8 @@ async function handleChat(request, env, auth, ctx) {
       messages: wfMessages, acc: '', rAcc: '', tCalls: [], timeline: [],
     }, auth && auth.uid);
     try {
-      await env.AGENT_WORKFLOW.create({ params: { runId, owner: runOwner } });
+      const __wfRun = await env.AGENT_WORKFLOW.create({ params: { runId, owner: runOwner } });
+      await wfRemember(env, runId, __wfRun);
     } catch (e) {
       await finishRun(env, runId, 'error');
       return json({ error: `Workflow 启动失败：${(e && e.message) || e}` }, 500, request, env);
@@ -4998,7 +5054,8 @@ async function handleDiagAgent(request, env) {
     v: 1, runId, sessionId, model: env.AI_MODEL, searchEnabled: false, agentMode: true,
     messages, acc: '', rAcc: '', tCalls: [], timeline: [],
   });
-  await env.AGENT_WORKFLOW.create({ params: { runId, owner: diagOwner } });
+  const __wfDiag = await env.AGENT_WORKFLOW.create({ params: { runId, owner: diagOwner } });
+  await wfRemember(env, runId, __wfDiag);
   return json({ runId, sessionId }, 200, request, env);
 }
 
@@ -5813,6 +5870,201 @@ async function purgeIfNeeded(env, force, protectId) {
   st.dropped = dropped;
   return st;
 }
+/* ==================== YAONET CLI 客户端（设备授权 + 工具透传） ====================
+   CLI 在本机执行命令，模型只负责决策，所以这里不碰 agent_runs / Workflow，
+   只做两件事：给客户端发一张长期令牌，以及把客户端给的 tools 原样转给模型。
+   ============================================================================ */
+
+async function ensureCliTable(env) {
+  await env.DB.prepare(`CREATE TABLE IF NOT EXISTS cli_devices (
+    id TEXT PRIMARY KEY,
+    user_code TEXT,
+    status TEXT,
+    uid TEXT,
+    client TEXT,
+    created_at INTEGER,
+    expires_at INTEGER,
+    used_at INTEGER
+  )`).run();
+}
+
+// 去掉容易看错的 0/O/1/I，八位分两段
+function cliUserCode() {
+  const A = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+  let s = '';
+  for (let i = 0; i < 8; i++) s += A[Math.floor(Math.random() * A.length)];
+  return s.slice(0, 4) + '-' + s.slice(4);
+}
+
+function cliEscape(s) {
+  return String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+}
+
+// 客户端申请一次授权，返回设备码 + 扫码/点击用的授权链接
+async function handleCliDevice(request, env) {
+  await ensureCliTable(env);
+  let b = {};
+  try { b = await request.json(); } catch (e) {}
+  const client = String((b && b.client) || 'cli').slice(0, 60);
+  const id = crypto.randomUUID();
+  const code = cliUserCode();
+  const now = Date.now();
+  const exp = now + 15 * 6e4;
+  await env.DB.prepare('INSERT INTO cli_devices (id, user_code, status, uid, client, created_at, expires_at, used_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
+    .bind(id, code, 'pending', '', client, now, exp, 0).run();
+  const origin = new URL(request.url).origin;
+  return json({
+    device_code: id,
+    user_code: code,
+    verify_url: origin + '/api/cli/authorize?code=' + encodeURIComponent(code),
+    interval: 3,
+    expires_in: Math.round((exp - now) / 1e3)
+  }, 200, request, env);
+}
+
+// 授权页：手机扫终端上的二维码就会打开这里，读同源 localStorage 里的登录态一键确认
+async function handleCliAuthorizePage(request, env) {
+  const url = new URL(request.url);
+  const code = String(url.searchParams.get('code') || '');
+  let row = null;
+  try {
+    await ensureCliTable(env);
+    row = await env.DB.prepare('SELECT user_code, status, expires_at FROM cli_devices WHERE user_code = ?').bind(code).first();
+  } catch (e) {}
+  const state = !row ? 'missing'
+    : (row.status === 'approved' || row.status === 'consumed') ? 'done'
+    : Number(row.expires_at || 0) < Date.now() ? 'expired' : 'pending';
+
+  const body = state === 'missing' ? '<p class="bad">这个设备码不存在，回客户端重新发起一次。</p>'
+    : state === 'expired' ? '<p class="bad">设备码已过期，回客户端重新发起。</p>'
+    : state === 'done' ? '<p class="ok">这台设备已经授权过了，直接回客户端就行。</p>'
+    : '<p id="hint">正在读取你的登录状态…</p><button id="go" disabled>确认授权</button>';
+
+  const html = '<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">'
+    + '<meta name="viewport" content="width=device-width,initial-scale=1"><title>YAONET 客户端授权</title><style>'
+    + 'html,body{margin:0;height:100%;background:#0f1115;color:#e6e8ee;font:15px/1.6 -apple-system,BlinkMacSystemFont,"Segoe UI","Noto Sans SC",sans-serif}'
+    + 'body{display:flex;align-items:center;justify-content:center;padding:24px}'
+    + '.card{width:100%;max-width:380px;background:#171a21;border:1px solid #262b36;border-radius:16px;padding:26px 22px;box-shadow:0 20px 60px rgba(0,0,0,.45)}'
+    + 'h1{font-size:17px;margin:0 0 6px;font-weight:600}'
+    + '.sub{color:#8b93a7;font-size:13px;margin:0 0 18px}'
+    + '.code{font:600 26px/1 ui-monospace,SFMono-Regular,Menlo,monospace;letter-spacing:3px;text-align:center;background:#0f1115;border:1px solid #262b36;border-radius:12px;padding:16px 0;margin:0 0 18px;color:#7fd1a0}'
+    + 'button{width:100%;padding:12px;border:0;border-radius:11px;background:#3ecf8e;color:#0b2016;font-weight:700;font-size:15px;cursor:pointer}'
+    + 'button:disabled{background:#252b36;color:#6b7382;cursor:default}'
+    + '.ok{color:#3ecf8e;margin:0}.bad{color:#ff7b72;margin:0}p{margin:0 0 14px;font-size:14px;color:#a9b1c4}a{color:#7aa2ff}'
+    + '</style></head><body><div class="card"><h1>授权 YAONET 客户端</h1>'
+    + '<p class="sub">确认后，这台电脑可以用你的账号调用 YAONET AI，命令仍在本机执行。</p>'
+    + '<div class="code">' + cliEscape(code || '----') + '</div>' + body
+    + '<script>var CODE=' + JSON.stringify(code) + ';'
+    + 'var t=null;try{t=localStorage.getItem("yaonet_token")}catch(e){}'
+    + 'var hint=document.getElementById("hint"),btn=document.getElementById("go");'
+    + 'if(btn){if(!t){hint.innerHTML="你还没登录。先在 <a href=\\"/\\">YAONET AI</a> 登录，再回来打开这个链接。";}'
+    + 'else{hint.textContent="已检测到登录状态，点下面按钮即可。";btn.disabled=false;'
+    + 'btn.onclick=function(){btn.disabled=true;hint.textContent="正在授权…";'
+    + 'fetch("/api/cli/approve",{method:"POST",headers:{"Content-Type":"application/json","Authorization":"Bearer "+t},body:JSON.stringify({user_code:CODE})})'
+    + '.then(function(r){return r.json()}).then(function(j){if(j&&j.ok){hint.className="ok";hint.textContent="授权成功，回客户端即可。";}'
+    + 'else{btn.disabled=false;hint.className="bad";hint.textContent=(j&&j.error)||"授权失败";}})'
+    + '.catch(function(){btn.disabled=false;hint.className="bad";hint.textContent="网络错误，再试一次";});};}}'
+    + '</script></div></body></html>';
+
+  return new Response(html, { status: 200, headers: { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' } });
+}
+
+async function handleCliApprove(request, env, auth) {
+  await ensureCliTable(env);
+  let b = {};
+  try { b = await request.json(); } catch (e) {}
+  const code = String((b && b.user_code) || '').trim().toUpperCase();
+  if (!code) return json({ error: '缺少设备码' }, 400, request, env);
+  const row = await env.DB.prepare('SELECT id, status, expires_at FROM cli_devices WHERE user_code = ?').bind(code).first();
+  if (!row) return json({ error: '设备码不存在' }, 404, request, env);
+  if (Number(row.expires_at || 0) < Date.now()) return json({ error: '设备码已过期' }, 410, request, env);
+  if (row.status !== 'pending') return json({ error: '这个设备码已经用过了' }, 409, request, env);
+  await env.DB.prepare("UPDATE cli_devices SET status = 'approved', uid = ? WHERE id = ?").bind(auth.uid, row.id).run();
+  return json({ ok: true }, 200, request, env);
+}
+
+// 客户端轮询：授权通过就签发令牌，并标记已消费（同一设备码只能用一次）
+async function handleCliPoll(request, env) {
+  await ensureCliTable(env);
+  const url = new URL(request.url);
+  const dev = String(url.searchParams.get('device') || '');
+  if (!dev) return json({ error: '缺少 device' }, 400, request, env);
+  const row = await env.DB.prepare('SELECT id, status, uid, expires_at FROM cli_devices WHERE id = ?').bind(dev).first();
+  if (!row) return json({ status: 'unknown' }, 404, request, env);
+  if (row.status === 'consumed') return json({ status: 'consumed' }, 200, request, env);
+  if (row.status === 'pending' && Number(row.expires_at || 0) < Date.now()) return json({ status: 'expired' }, 200, request, env);
+  if (row.status !== 'approved') return json({ status: 'pending' }, 200, request, env);
+  const u = await env.DB.prepare('SELECT id, username, role, token_epoch FROM users WHERE id = ?').bind(row.uid).first();
+  if (!u) return json({ status: 'pending' }, 200, request, env);
+  const token = await signToken({
+    uid: u.id, username: u.username, role: u.role, ep: Number(u.token_epoch || 0), src: 'cli'
+  }, env, 30 * 24 * 36e5);
+  await env.DB.prepare("UPDATE cli_devices SET status = 'consumed', used_at = ? WHERE id = ?").bind(Date.now(), row.id).run();
+  return json({ status: 'approved', token, username: u.username, uid: u.id, expires_in: 30 * 24 * 36e2 }, 200, request, env);
+}
+
+async function handleCliMe(request, env, auth) {
+  return json({ ok: true, uid: auth.uid, username: auth.username || '', src: auth.src || '' }, 200, request, env);
+}
+
+// 一轮模型调用：客户端把本机工具定义传上来，模型返回 tool_calls 由客户端执行。
+// 不走 Workflow，不落库，所以不存在"卡死的 agent 实例"。
+async function handleCliChat(request, env, auth) {
+  const cl = Number(request.headers.get('content-length') || 0);
+  if (cl > MAX_BODY_BYTES) return json({ error: '请求体过大' }, 413, request, env);
+  let body;
+  try { body = await request.json(); } catch (e) { return json({ error: 'Invalid JSON' }, 400, request, env); }
+  const quota = await checkUserQuota(env, auth);
+  if (!quota.ok) return json({ error: quota.msg, code: 'quota' }, 429, request, env);
+  const me = quota.user || {};
+  const ownAiKey = quota.byok ? String(me.ai_key ? await decryptSecret(env, me.ai_key) : '') : '';
+  const envProto = await platformProto(env);
+  const genv = ownAiKey
+    ? { ...env, AI_API_KEY: ownAiKey, AI_BASE_URL: me.ai_base || env.AI_BASE_URL, AI_MODEL: me.ai_model || env.AI_MODEL, AI_PROTO: String(me.ai_proto || '').trim() ? normalizeProto(me.ai_proto) : envProto }
+    : { ...env, AI_PROTO: envProto };
+  const allowed = String(env.AVAILABLE_MODELS || env.AI_MODEL || '').split(',').map((x) => x.trim()).filter(Boolean);
+  const reqModel = String(body.model || '').trim();
+  const model = ownAiKey ? (me.ai_model || reqModel || String(genv.AI_MODEL || ''))
+    : (allowed.includes(reqModel) ? reqModel : (env.AI_MODEL || allowed[0]));
+  const messages = Array.isArray(body.messages) ? body.messages : [];
+  if (!messages.length) return json({ error: 'Empty messages' }, 400, request, env);
+  const tools = Array.isArray(body.tools) && body.tools.length ? body.tools : null;
+  const temperature = Number.isFinite(Number(body.temperature)) ? Number(body.temperature) : undefined;
+
+  const enc = new TextEncoder();
+  const stream = new ReadableStream({
+    async start(ctrl) {
+      let closed = false;
+      const send = (obj) => {
+        if (closed) return;
+        try { ctrl.enqueue(enc.encode('data: ' + JSON.stringify(obj) + '\n\n')); } catch (e) { closed = true; }
+      };
+      const timer = setInterval(() => send({ ping: 1 }), 15e3);
+      try {
+        const turn = await callModel(messages, genv, {
+          tools,
+          model,
+          temperature,
+          onDelta: (t) => send({ delta: t }),
+          onReasoning: (t) => send({ reasoning: t })
+        });
+        const text = (turn && turn.text != null) ? turn.text : ((turn && turn.content) || '');
+        const reason = (turn && turn.reason != null) ? turn.reason : ((turn && turn.reasoning) || '');
+        const tcs = (turn && turn.toolCalls) || (turn && turn.tool_calls) || [];
+        send({ done: true, text, reasoning: reason, tool_calls: tcs, finish: (turn && turn.finishReason) || '', model });
+      } catch (e) {
+        send({ error: String((e && e.message) || e) });
+      } finally {
+        clearInterval(timer);
+        if (!closed) {
+          try { ctrl.enqueue(enc.encode('data: [DONE]\n\n')); ctrl.close(); } catch (e) {}
+        }
+      }
+    }
+  });
+  return new Response(stream, { headers: sseHeaders() });
+}
+
 /* ==================== 临时调试接口（排查用，事后删除） ==================== */
 async function handleDbg(request, env) {
   const u = new URL(request.url);
@@ -6112,6 +6364,7 @@ async function handleDbg(request, env) {
         VALUES (?, ?, 'queued', ?, NULL, ?, ?, ?, ?)`)
         .bind(runId, sessionId, JSON.stringify(st), now, now, owner, uid || null).run();
       const wf = await env.AGENT_WORKFLOW.create({ params: { runId, owner } });
+      await wfRemember(env, runId, wf);
       return json({ runId, sessionId, owner, wf_id: String((wf && wf.id) || '') }, 200, request, env);
     }
 
