@@ -1,13 +1,9 @@
 name: deploy-worker
 
+# 故意只保留手动触发：worker 是线上唯一真源，不接受"推送即上线"，
+# 要上线的手动点一次，并在部署前确认绑定数与冒烟结果。
 on:
   workflow_dispatch:
-  push:
-    branches: [main]
-    paths:
-      - "worker/**"
-      - "web/**"
-      - ".github/workflows/deploy-worker.yml"
 
 concurrency:
   group: ai-worker
