@@ -20,10 +20,13 @@ jobs:
           - { goos: windows, goarch: amd64 }
           - { goos: windows, goarch: arm64 }
     steps:
-      - uses: actions/checkout@v4
-        with:
-          # 当前仓库是 SHA-256 对象格式，必须按分支/标签名 fetch，不能按裸 commit id
-          ref: ${{ github.ref_name }}
+      # 本仓库使用 SHA-256 对象格式。actions/checkout 会先 git init（默认 sha1），
+      # 再向 sha256 远端 fetch，报 "mismatched algorithms: client sha1; server sha256"。
+      # 改用 git clone，由客户端与远端协商对象格式。
+      - name: Checkout
+        run: |
+          git clone --depth 1 --branch "${{ github.ref_name }}" \
+            "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git" .
       - uses: actions/setup-go@v5
         with:
           go-version: "1.23"
