@@ -7,6 +7,7 @@ import (
 	"unicode"
 
 	qrcode "github.com/skip2/go-qrcode"
+	"golang.org/x/term"
 )
 
 // ---------- 样式 ----------
@@ -134,16 +135,45 @@ func (l Line) render() string {
 
 // ---------- 二维码 ----------
 
+// termWidth 取终端列数；拿不到时按 80 兜底
+func termWidth() int {
+	if w, _, err := term.GetSize(int(os.Stdout.Fd())); err == nil && w > 20 {
+		return w
+	}
+	return 80
+}
+
+// clipStr 按显示宽度截断（CJK 算两列），超出补省略号
+func clipStr(s string, maxw int) string {
+	if strWidth(s) <= maxw {
+		return s
+	}
+	if maxw < 3 {
+		return "…"
+	}
+	var b strings.Builder
+	w := 0
+	for _, r := range s {
+		rw := runeWidth(r)
+		if w+rw > maxw-1 {
+			break
+		}
+		b.WriteRune(r)
+		w += rw
+	}
+	b.WriteString("…")
+	return b.String()
+}
+
 func showQR(url, code, host string) {
 	fmt.Print("\x1b[2J\x1b[H")
 	fmt.Printf("\x1b[%sm  YAONET CLI\x1b[0m  \x1b[%sm· 设备授权\x1b[0m\n\n", cBold+";"+cMain, cDim)
 	fmt.Printf("  \x1b[%sm用手机扫下面的码，在打开的页面点「确认授权」\x1b[0m\n\n", cText)
 
-	q, err := qrcode.New(url, qrcode.Medium)
-	if err == nil {
-		q.DisableBorder = false
-		m := q.Bitmap()
-		// 半块字符 + 前景/背景双色：不论终端是深色还是浅色主题，都是一张白底黑码
+	tw := termWidth()
+
+	// 半块字符 + 前景/背景双色：不论终端是深色还是浅色主题，都是一张白底黑码
+	drawQR := func(m [][]bool) {
 		const fgDark = "\x1b[38;2;16;16;16m"
 		const fgLite = "\x1b[38;2;255;255;255m"
 		const bgDark = "\x1b[48;2;16;16;16m"
@@ -172,9 +202,26 @@ func showQR(url, code, host string) {
 		fmt.Println()
 	}
 
+	// 二维码的白边（quiet zone）是扫码识别的前提，不能为省宽度去掉；
+	// 终端放不下时就干脆不画，只留链接和短码。
+	if q, err := qrcode.New(url, qrcode.Medium); err == nil {
+		q.DisableBorder = false
+		if m := q.Bitmap(); len(m[0])+2 <= tw {
+			drawQR(m)
+		} else {
+			fmt.Printf("  \x1b[%sm终端太窄（%d 列），放不下二维码——用手机打开下面的链接，或直接用短码。\x1b[0m\n\n", cWarn, tw)
+		}
+	}
+
 	fmt.Printf("  \x1b[%sm扫不了的话，打开这个链接：\x1b[0m\n", cDim)
 	fmt.Printf("  \x1b[%sm%s\x1b[0m\n\n", cBlue, url)
-	fmt.Printf("  \x1b[%sm设备码 \x1b[1m%s\x1b[0m\x1b[%sm · 这台机器：%s\x1b[0m\n\n", cDim, code, cDim, host)
+	// 沙箱/CI 主机名可能极长，按剩余列数截断，避免整行折到下一行破坏版式
+	avail := tw - 2 - strWidth("设备码 "+code+" · 这台机器：") - 1
+	if avail < 6 {
+		avail = 6
+	}
+	short := clipStr(host, avail)
+	fmt.Printf("  \x1b[%sm设备码 \x1b[1m%s\x1b[0m\x1b[%sm · 这台机器：%s\x1b[0m\n\n", cDim, code, cDim, short)
 	fmt.Printf("  \x1b[%sm等待授权", cWarn)
 }
 
