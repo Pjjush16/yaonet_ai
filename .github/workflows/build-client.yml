@@ -62,6 +62,11 @@ jobs:
         run: sha256sum * > SHA256SUMS.txt
       - uses: softprops/action-gh-release@v2
         with:
+          # 手动触发时没有 tag，Releases 必须落在某个 tag 上，这里固定用 v1.0.0
+          tag_name: ${{ github.ref_type == 'tag' && github.ref_name || 'v1.0.0' }}
+          name: ${{ github.ref_type == 'tag' && github.ref_name || 'v1.0.0' }}
+          target_commitish: ${{ github.sha }}
+          overwrite_files: true
           files: |
             dist/*
           generate_release_notes: true
